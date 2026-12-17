@@ -1,0 +1,21 @@
+:root{--pink:#ff3d9a;--cyan:#29e7e0;--night:#1b1140;--peach:#ffb072}
+*{box-sizing:border-box;margin:0}
+body{overflow:hidden;background:var(--night);color:#fff;font:700 15px/1.4 "Trebuchet MS",system-ui,sans-serif}
+#game{position:fixed;inset:0;width:100%;height:100%}
+.hidden{display:none!important}
+.glass{background:#1b1140aa;backdrop-filter:blur(8px);border:1px solid #ffffff2e;border-radius:14px;padding:10px 16px}
+header{position:fixed;top:12px;left:12px;right:12px;display:flex;flex-wrap:wrap;gap:20px;align-items:center}
+#money{color:var(--cyan);font-size:22px}#stars{color:var(--peach);font-size:22px}#radio{margin-left:auto}
+aside{position:fixed;right:12px;bottom:44px;display:grid;gap:6px}meter{width:150px;vertical-align:middle}
+#minimap{position:fixed;left:12px;bottom:44px;border-radius:50%;border:3px solid var(--cyan);background:#1b1140cc}
+#keys{position:fixed;bottom:10px;width:100%;text-align:center;font-size:12px;opacity:.7}
+#lockpick{position:fixed;left:50%;bottom:28%;translate:-50%;width:min(420px,90vw);text-align:center}
+.track{position:relative;height:22px;margin-bottom:8px;background:#0006;border-radius:11px;overflow:hidden}
+.track i{position:absolute;top:0;bottom:0}#zone{background:#3ee68a}#cursor{width:5px;background:#fff}
+.screen{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:safe center;gap:14px;overflow:auto;padding:24px;background:linear-gradient(#1b1140 10%,#7a2a78 60%,#ff7a7a)}
+h1{font-size:clamp(44px,10vw,104px);line-height:.95;text-align:center;font-style:italic;text-shadow:4px 4px 0 var(--pink)}
+h1 small{display:block;font-size:.34em;color:var(--cyan);text-shadow:none;margin-top:12px}
+button,select{font:inherit;color:#fff;background:var(--night);border:2px solid var(--cyan);border-radius:10px;padding:9px 22px;cursor:pointer}
+#play,#next,#replay{background:var(--pink);border-color:var(--pink);font-size:20px}
+button:focus-visible,select:focus-visible{outline:3px solid #fff}
+#items{display:grid;gap:10px;width:min(420px,100%)}#post{width:min(420px,100%)}
