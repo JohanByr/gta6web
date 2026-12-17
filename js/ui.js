@@ -65,35 +65,56 @@ export class UI {
     $('noise').value = noise; $('hp').value = hp;
   }
 
-  // data : { player, partner, sites: [{x,z,looted}], safehouses: [{x,z,burned}], secours: [{x,z}], police, guards, waypoint }
-  // La ville est dessinée autour du joueur (nord en haut), 0,6 px par mètre
-  radar(data, time) {
-    const c = this.ctx, { player } = data, S = 0.6, R = 80;
+  // data : { player, partner, sites, safehouses, secours, police, guards, waypoint }
+  // Mini-carte orientée : l'avant du joueur est toujours vers le haut, comme la caméra. ~0,62 px par mètre.
+  radar(data, time, heading = Math.PI) {
+    const c = this.ctx, { player } = data, S = 0.62, R = 84, M = 90, rot = heading + Math.PI;
     c.clearRect(0, 0, 180, 180);
-    c.strokeStyle = '#8f8ab0aa'; c.lineWidth = ROAD_HALF * 2 * S * 0.55;
-    c.beginPath();
+    c.save();
+    c.beginPath(); c.arc(M, M, 88, 0, Math.PI * 2); c.clip(); // tout reste dans le disque
+    c.fillStyle = '#120b30'; c.fillRect(0, 0, 180, 180);
+    c.save();
+    c.translate(M, M); c.rotate(rot);
+    // Routes de la grille (relatives au joueur), tournées avec la carte
+    c.strokeStyle = '#514c73'; c.lineWidth = ROAD_HALF * 2 * S;
+    c.lineCap = 'round'; c.beginPath();
     for (let i = 0; i <= N; i++) {
-      const rx = 90 + (roadLine(i) - player.x) * S, rz = 90 + (roadLine(i) - player.z) * S;
-      c.moveTo(rx, 0); c.lineTo(rx, 180); c.moveTo(0, rz); c.lineTo(180, rz);
+      const gx = (roadLine(i) - player.x) * S, gz = (roadLine(i) - player.z) * S;
+      c.moveTo(gx, -260); c.lineTo(gx, 260); c.moveTo(-260, gz); c.lineTo(260, gz);
     }
     c.stroke();
-    const dot = (point, color, size = 5, square = false) => {
+    const blip = (point, color, size = 4.5, square = false) => {
       if (!point) return;
       let dx = (point.x - player.x) * S, dz = (point.z - player.z) * S;
       const d = Math.hypot(dx, dz);
       if (d > R) { dx *= R / d; dz *= R / d; } // hors champ : collé au bord
       c.fillStyle = color; c.beginPath();
-      if (square) c.rect(90 + dx - size, 90 + dz - size, size * 2, size * 2); else c.arc(90 + dx, 90 + dz, size, 0, Math.PI * 2);
+      if (square) { c.save(); c.translate(dx, dz); c.rotate(-rot); c.fillRect(-size, -size, size * 2, size * 2); c.restore(); }
+      else c.arc(dx, dz, size, 0, Math.PI * 2);
       c.fill();
     };
-    for (const h of data.safehouses) dot(h, h.burned ? '#ff3355' : '#3ee68a', 5);
-    for (const h of data.secours) dot(h, '#29e7e0', 5, true);
-    for (const s of data.sites) if (!s.looted) dot(s, '#ffd23f', 5, true);
-    if (data.waypoint) { dot(data.waypoint, '#ffffff', 8); c.strokeStyle = '#ff3d9a'; c.lineWidth = 2; const p = data.waypoint; const d = Math.hypot(p.x - player.x, p.z - player.z) * S; if (d < R) { c.beginPath(); c.arc(90 + (p.x - player.x) * S, 90 + (p.z - player.z) * S, 9, 0, Math.PI * 2); c.stroke(); } }
-    dot(data.partner, '#3a8bff');
-    for (const p of data.police) dot(p, Math.floor(time * 6) % 2 ? '#ff2040' : '#2060ff');
-    for (const g of data.guards ?? []) dot(g, '#ff8c2a', 4);
-    dot(player, '#ffffff', 6);
+    for (const h of data.safehouses) blip(h, h.burned ? '#ff3355' : '#3ee68a', 4.5, true);
+    for (const h of data.secours) blip(h, '#29e7e0', 4.5, true);
+    for (const s of data.sites) if (!s.looted) blip(s, '#ffd23f', 4.5, true);
+    if (data.waypoint) {
+      blip(data.waypoint, '#ffffff', 5);
+      let dx = (data.waypoint.x - player.x) * S, dz = (data.waypoint.z - player.z) * S; const d = Math.hypot(dx, dz);
+      if (d > R) { dx *= R / d; dz *= R / d; }
+      c.strokeStyle = '#ff3d9a'; c.lineWidth = 2; c.beginPath(); c.arc(dx, dz, 8, 0, Math.PI * 2); c.stroke();
+    }
+    blip(data.partner, '#3a8bff');
+    for (const g of data.guards ?? []) blip(g, '#ff8c2a', 3.5);
+    for (const p of data.police) blip(p, Math.floor(time * 6) % 2 ? '#ff2040' : '#2060ff', 5);
+    c.restore();
+    // Joueur : triangle fixe au centre, pointe vers le haut
+    c.fillStyle = '#ffffff'; c.strokeStyle = '#ff2f9a'; c.lineWidth = 1.5;
+    c.beginPath(); c.moveTo(M, M - 7); c.lineTo(M - 5, M + 5); c.lineTo(M + 5, M + 5); c.closePath(); c.fill(); c.stroke();
+    c.restore();
+    // Anneau + rose des vents (le N tourne avec la carte)
+    c.strokeStyle = '#2bd9d2'; c.lineWidth = 3; c.beginPath(); c.arc(M, M, 87, 0, Math.PI * 2); c.stroke();
+    c.save(); c.translate(M, M); c.rotate(rot);
+    c.fillStyle = '#ff6fae'; c.font = 'bold 12px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
+    c.fillText('N', 0, -76); c.restore();
   }
 
   // Carte de toute la ville + liste des cibles ; cliquer sur une cible pose un repère

@@ -91,7 +91,7 @@ const COATS = [0xff6fb5, 0x5ad1d1, 0xf5c65a, 0xb08cff, 0xf2f2f2, 0x7fb7ff, 0xff9
 export class Pedestrian extends Character {
   constructor(scene, a, b, index) {
     super(scene, COATS[index % COATS.length], 'mannequinLite', COATS[index % COATS.length]);
-    this.path = [a, b]; this.target = 1; this.panic = 0; this.from = new THREE.Vector3();
+    this.path = [a, b]; this.target = 1; this.panic = 0; this.knocked = 0; this.from = new THREE.Vector3(); this.shove = new THREE.Vector3();
     this.position.set(a[0], 0, a[1]);
     if (this.rig) {
       for (const action of Object.values(this.rig.actions)) action.timeScale = 0.75;
@@ -100,13 +100,28 @@ export class Pedestrian extends Character {
   }
   // Réutilise le piéton sur un autre bout de trottoir
   place(a, b) {
-    this.path = [a, b]; this.target = 1; this.panic = 0;
-    this.position.set(a[0], 0, a[1]);
+    this.path = [a, b]; this.target = 1; this.panic = 0; this.knocked = 0;
+    this.group.rotation.x = 0; this.position.set(a[0], 0, a[1]);
   }
   scare(from) {
     if (this.position.distanceTo(from) < 20) { this.panic = 2.5; this.from.copy(from); }
   }
+  // Reçoit un coup de poing : projeté au sol puis se relève et s'enfuit
+  hitBy(from) {
+    this.knocked = 1.5; this.from.copy(from);
+    const dx = this.position.x - from.x, dz = this.position.z - from.z, d = Math.hypot(dx, dz) || 1;
+    this.shove.set(dx / d, 0, dz / d);
+  }
   update(dt, colliders) {
+    if (this.knocked > 0) {
+      this.knocked -= dt;
+      this.position.addScaledVector(this.shove, 7 * dt); this.shove.multiplyScalar(Math.max(0, 1 - 4 * dt));
+      this.group.rotation.x += (-1.35 - this.group.rotation.x) * Math.min(1, dt * 12); // bascule au sol
+      if (this.rig) { play(this.rig, 'idle'); this.rig.mixer.update(dt); }
+      collide(this.position, 0.6, colliders);
+      if (this.knocked <= 0) { this.group.rotation.x = 0; this.panic = 2.6; } // se relève et détale
+      return;
+    }
     this.panic = Math.max(0, this.panic - dt);
     const [ax, az] = this.path[0], [bx, bz] = this.path[1];
     let goal = this.path[this.target];
@@ -121,10 +136,14 @@ export class Pedestrian extends Character {
 }
 
 export class PlayerController extends Character {
-  constructor(scene) { super(scene, 0xff3d9a, 'mannequin', 0xff3d9a); }
+  constructor(scene) { super(scene, 0xff3d9a, 'mannequin', 0xff3d9a); this.swing = 0; }
+  punch() { this.swing = 0.3; }
   // Renvoie true si le joueur court (source de bruit)
   update(dt, axis, run, colliders) {
     this.walk(axis.x, -axis.y, run ? 11 : 6, dt, colliders);
+    // Buste penché vers l'avant le temps du coup de poing
+    this.swing = Math.max(0, this.swing - dt);
+    this.group.rotation.x += ((this.swing > 0 ? -0.55 : 0) - this.group.rotation.x) * Math.min(1, dt * 16);
     return run && Math.hypot(axis.x, axis.y) > 0.2;
   }
 }
@@ -292,6 +311,20 @@ export class Car extends Entity {
     this.position.x += Math.sin(this.group.rotation.y) * this.speed * dt;
     this.position.z += Math.cos(this.group.rotation.y) * this.speed * dt;
   }
+  // Conduite par le joueur (n'importe quelle voiture volée). Renvoie la force du choc contre le décor (0 = aucun)
+  // Vitesse de pointe ~45 u = 180 km/h au compteur (×4)
+  drive(dt, axis, drifting, engineLevel, colliders) {
+    const max = 44 + engineLevel * 0.2;
+    this.speed += axis.y * (24 + engineLevel * 2) * dt;
+    this.speed = clamp(this.speed * (1 - (axis.y ? 0.08 : 1.2) * dt), -14, max);
+    const grip = clamp(this.speed / 10, -1, 1);
+    this.group.rotation.y -= axis.x * grip * (drifting ? 2.8 : 1.6) * dt;
+    this.move(dt);
+    if (!collide(this.position, 1.7, colliders)) return 0;
+    const force = Math.abs(this.speed);
+    this.speed *= -0.25;
+    return force;
+  }
 }
 
 export class PlayerCar extends Car {
@@ -304,19 +337,6 @@ export class PlayerCar extends Car {
     const glow = new THREE.Mesh(new THREE.PlaneGeometry(4.2, 6.4), new THREE.MeshBasicMaterial({
       map: new THREE.CanvasTexture(c), color: 0xff2f9a, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, fog: false }));
     glow.rotation.x = -Math.PI / 2; glow.position.y = 0.06; this.group.add(glow);
-  }
-  // Renvoie la force du choc contre le décor (0 = aucun)
-  update(dt, axis, drifting, engineLevel, colliders) {
-    const max = 30 + engineLevel * 3;
-    this.speed += axis.y * (18 + engineLevel * 2) * dt;
-    this.speed = clamp(this.speed * (1 - (axis.y ? 0.1 : 1.2) * dt), -10, max);
-    const grip = clamp(this.speed / 10, -1, 1);
-    this.group.rotation.y -= axis.x * grip * (drifting ? 2.8 : 1.7) * dt;
-    this.move(dt);
-    if (!collide(this.position, 1.7, colliders)) return 0;
-    const force = Math.abs(this.speed);
-    this.speed *= -0.25;
-    return force;
   }
 }
 

@@ -72,7 +72,7 @@ const ui = new UI(state, {
 // Deux gyrophares partagés, créés une fois : ajouter ou retirer une lumière à la volée forcerait toutes les matières à se recompiler (saccade)
 const sirens = [0xff2040, 0x2060ff].map(color => { const l = new THREE.PointLight(color, 0, 28, 1.5); scene.add(l); return l; });
 
-let player, partner, car, traffic = [], police = [], guards = [], pedestrians = [];
+let player, partner, car, heroCar, loose = [], traffic = [], police = [], guards = [], pedestrians = [];
 let camYaw = Math.PI, fov = 58;
 let alarm = null, grab = 0, lost = 0, extract = 0; // secondes avant la police, temps de contact, temps sans être vu, temps d'attente à l'extraction
 let paused = false, driving = false, shake = 0, cooldown = 0, crewTime = 0, time = 0, message = '', messageTime = 0;
@@ -88,24 +88,26 @@ function applyQuality() {
   maxRatio = q === 'low' ? 1 : Math.min(devicePixelRatio, 1.5);
   ratio = q === 'low' ? 0.85 : maxRatio;
   bloom.enabled = q !== 'low';
-  world.setShadows(q !== 'low');
+  world.cullDist = q === 'low' ? 320 : 400;          // zones chargées autour du joueur
+  world.setShadows(q !== 'low', q === 'high' ? 2048 : 1536);
   renderer.setPixelRatio(ratio); resize();
 }
 
 function start() {
   audio.init(); state.reset(); state.phase = 'heist';
-  [player, partner, car, ...traffic, ...police, ...guards, ...pedestrians].forEach(e => e?.remove());
+  [player, partner, ...loose, ...traffic, ...police, ...guards, ...pedestrians].forEach(e => e?.remove());
   effects.clear(); ui.stopPick();
   world.load(state.weather);
   applyQuality();
   bloom.strength = world.params.bloom;
   grade.uniforms.vignette.value = state.weather === 'night' ? 0.55 : 0.4;
-  const [sx, sz] = START.car;
-  player = new PlayerController(scene); partner = new PartnerAI(scene); car = new PlayerCar(scene);
+  const [sx, sz] = START.car, lowQ = state.quality === 'low';
+  player = new PlayerController(scene); partner = new PartnerAI(scene); car = heroCar = new PlayerCar(scene);
+  loose = [car]; // voitures conduisibles libres (de départ + volées)
   car.position.set(sx, 0, sz); car.group.rotation.y = START.yaw;
   player.position.set(sx - 1, 0, sz - 4.5); partner.position.set(sx - 3, 0, sz - 6.5);
-  traffic = Array.from({ length: 14 }, (_, i) => new TrafficCar(scene, pilotNear(sx, sz, 60, 320), i));
-  pedestrians = Array.from({ length: 14 }, (_, i) => {
+  traffic = Array.from({ length: lowQ ? 9 : 14 }, (_, i) => new TrafficCar(scene, pilotNear(sx, sz, 60, 320), i));
+  pedestrians = Array.from({ length: lowQ ? 8 : 14 }, (_, i) => {
     const s = sidewalkNear(sx, sz, 5, 160) ?? randomSidewalk();
     return new Pedestrian(scene, s.a, s.b, i);
   });
@@ -151,6 +153,45 @@ function spawnPolice() {
   police.push(cop);
 }
 
+// Voiture la plus proche où monter (libre, de la circulation ou garée)
+function enterableCar(reach = 4.5) {
+  let best = null, bd = reach;
+  for (const v of [...loose, ...traffic, ...world.parked]) {
+    const d = v.position.distanceTo(player.position);
+    if (d < bd) { best = v; bd = d; }
+  }
+  return best;
+}
+
+// Monte dans une voiture : on la détache de l'IA / du décor et on en prend le contrôle
+function enterCar(v) {
+  const ti = traffic.indexOf(v);
+  if (ti >= 0) { traffic.splice(ti, 1); traffic.push(new TrafficCar(scene, pilotNear(v.position.x, v.position.z, 150, 250), Math.floor(Math.random() * 8))); }
+  const pi = world.parked.indexOf(v);
+  if (pi >= 0) { world.parked.splice(pi, 1); scene.add(v.group); } // sort de sa zone, suit désormais le joueur
+  if (!loose.includes(v)) loose.push(v);
+  car = v; driving = true; player.group.visible = partner.group.visible = false;
+  if (v !== heroCar) say('Voiture volée !');
+}
+
+function exitCar() {
+  driving = false; player.group.visible = partner.group.visible = true;
+  player.position.copy(car.position).x -= 3;
+  partner.position.copy(car.position).x += 3;
+}
+
+// Coup de poing : les piétons devant toi sont projetés au sol (et ça fait du bruit)
+function punch() {
+  player.punch(); shake = 0.25;
+  const fx = Math.sin(player.group.rotation.y), fz = Math.cos(player.group.rotation.y);
+  let hit = false;
+  for (const p of pedestrians) {
+    const dx = p.position.x - player.position.x, dz = p.position.z - player.position.z, d = Math.hypot(dx, dz);
+    if (d < 2.8 && (dx * fx + dz * fz) / (d || 1) > 0.1) { p.hitBy(player.position); effects.sparks(p.position); hit = true; }
+  }
+  if (hit) { pedestrians.forEach(p => p.scare(player.position)); audio.crash(); state.addNoise(16); } else audio.beep(false);
+}
+
 // Commerce non pillé le plus proche du joueur (dans 70 m)
 function activeSite() {
   let best = null, bestDist = 70;
@@ -177,7 +218,7 @@ function updateOnFoot(dt) {
     if (caught) return fail('Un garde t’a attrapé. Évite les cônes jaunes.');
   }
   const nearVault = site && Math.hypot(player.position.x - site.vault[0], player.position.z - site.vault[1]) < 5;
-  const nearCar = player.position.distanceTo(car.position) < 5;
+  const enter = enterableCar();
   if (ui.pick) {
     if (!nearVault) ui.stopPick();
     else if (input.pressed('drift')) {
@@ -188,16 +229,18 @@ function updateOnFoot(dt) {
     }
   } else if (input.pressed('interact')) {
     if (nearVault) ui.startPick(); else partner.nextOrder();
+  } else if (input.pressed('drift') && !nearVault) {
+    punch(); // Espace = coup de poing quand on n'est pas sur un coffre
   }
   // Sans ton aide, le partenaire force le coffre lentement et bruyamment
   if (site && partner.atVault) {
     crewTime += dt; state.addNoise(5 * dt);
     if (crewTime > 12) { crewTime = 0; ui.stopPick(); takeLoot(site); }
   }
-  if (nearCar && input.pressed('car')) { driving = true; partner.group.visible = player.group.visible = false; }
+  if (enter && input.pressed('car')) enterCar(enter);
   hint(nearVault ? 'E forcer le coffre · Espace bloquer la goupille'
-    : site && inRoom(player.position, site.room, 20) && !state.hasLoot ? 'Entre par la porte et évite les cônes de vision · E ordre au partenaire'
-    : nearCar ? 'F monter en voiture' : state.hasLoot ? 'Butin pris ! Retourne à la voiture' : 'Va à ta voiture (F) ou marche vers un commerce · M carte');
+    : site && inRoom(player.position, site.room, 20) && !state.hasLoot ? 'Entre par la porte et évite les cônes de vision · E ordre'
+    : enter ? 'F voler cette voiture · Espace frapper' : state.hasLoot ? 'Butin pris ! Trouve une voiture (F)' : 'Espace frapper · F monter en voiture · M carte');
 }
 
 // Extractions : planque (gratuite, mais grillée si la police te suit) ou secours (hélico / bateau, 25 % de commission)
@@ -223,7 +266,7 @@ function checkExtraction(dt) {
 
 function updateDriving(dt) {
   const drifting = input.held.drift;
-  const force = car.update(dt, input.axis, drifting, state.save.upgrades.engine, world.colliders);
+  const force = car.drive(dt, input.axis, drifting, state.save.upgrades.engine, world.colliders);
   if (force > 6 && !cooldown) impact(car.position, force * 0.4);
   if (drifting && Math.abs(car.speed) > 10 && input.axis.x) effects.skid(car);
   if (input.pressed('horn')) { audio.horn(); traffic.forEach(t => t.honked(car.position)); pedestrians.forEach(p => p.scare(car.position)); }
@@ -235,13 +278,15 @@ function updateDriving(dt) {
     const bump = bumpCars(car, t);
     if (bump > 8 && !cooldown) impact(t.position, bump * 0.2);
   }
-  if (checkExtraction(dt)) return;
-  if (input.pressed('car') && Math.abs(car.speed) < 2) {
-    driving = false; player.group.visible = partner.group.visible = true;
-    player.position.copy(car.position).x -= 3;
-    partner.position.copy(car.position).x += 3;
+  // On bouscule aussi les voitures garées et les autres voitures volées proches
+  for (const v of [...world.parked, ...loose]) {
+    if (v === car || v.position.distanceTo(car.position) > 14) continue;
+    const bump = bumpCars(car, v);
+    if (bump > 8 && !cooldown) impact(v.position, bump * 0.2);
   }
-  if (!extract) hint(state.hasLoot ? 'Fuis ! Planque verte (gratuite mais surveillée) ou hélico / bateau (−25 %) · M carte' : 'ZQSD conduire · Espace drift · H klaxon · M carte · F descendre');
+  if (checkExtraction(dt)) return;
+  if (input.pressed('car') && Math.abs(car.speed) < 2) exitCar();
+  if (!extract) hint(state.hasLoot ? 'Fuis ! Planque verte (surveillée) ou hélico / bateau (−25 %) · M carte' : 'ZQSD conduire · Espace drift · H klaxon · M carte · F descendre');
 }
 
 // Recycle la circulation et les piétons qui sont loin du joueur pour que la ville paraisse toujours vivante autour de lui
@@ -251,6 +296,11 @@ function recycle(eye) {
   }
   const ped = pedestrians.find(p => p.position.distanceTo(eye) > 150);
   if (ped) { const s = sidewalkNear(eye.x, eye.z, 60, 140); if (s) ped.place(s.a, s.b); }
+  // Les voitures volées abandonnées loin du joueur disparaissent (on garde toujours celle de départ et l'actuelle)
+  for (let i = loose.length - 1; i >= 0; i--) {
+    const v = loose[i];
+    if (v !== car && v !== heroCar && v.position.distanceTo(eye) > 320) { v.remove(); loose.splice(i, 1); }
+  }
 }
 
 function update(dt) {
@@ -386,7 +436,7 @@ renderer.setAnimationLoop(() => {
     ui.hud(partner.order);
     document.getElementById('objective').textContent = objective(focus);
     const data = mapData();
-    ui.radar({ ...data, player: focus, guards: driving ? [] : guards.filter(g => g.group.visible).map(g => g.position), police: police.map(p => p.position) }, time);
+    ui.radar({ ...data, player: focus, guards: driving ? [] : guards.filter(g => g.group.visible).map(g => g.position), police: police.map(p => p.position) }, time, camYaw);
   }
   grade.uniforms.time.value = performance.now() % 1000;
   if (state.quality === 'low') renderer.render(scene, camera); else composer.render();
@@ -399,8 +449,8 @@ loadModels().finally(() => { playButton.disabled = false; playButton.textContent
 
 // Accès de débogage : ouvrir la page avec #debug
 if (location.hash === '#debug') {
-  window.__dbg = { spawnPolice, state, input, world, scene, camera, renderer, start, takeLoot,
-    get player() { return player; }, get car() { return car; }, get partner() { return partner; },
+  window.__dbg = { spawnPolice, state, input, world, scene, camera, renderer, start, takeLoot, enterCar, enterableCar, punch,
+    get player() { return player; }, get car() { return car; }, get partner() { return partner; }, get loose() { return loose; },
     get guards() { return guards; }, get pedestrians() { return pedestrians; }, get police() { return police; }, get traffic() { return traffic; },
     drive(on) { driving = on; player.group.visible = partner.group.visible = !on; } };
 }

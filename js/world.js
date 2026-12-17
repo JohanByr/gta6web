@@ -144,7 +144,7 @@ export class World {
   constructor(scene) {
     this.scene = scene; this.root = new THREE.Group(); scene.add(this.root);
     this.colliders = new ColliderGrid();
-    this.chunks = new Map(); this.pending = []; this.palms = [];
+    this.chunks = new Map(); this.pending = []; this.palms = []; this.parked = [];
     this.cache = new Map(); this.signs = new Map(); this.styles = new Map();
     this.rain = null; this.built = null; this.shadows = true;
     this.sites = []; this.marks = new Map(); this.targetId = null;
@@ -159,7 +159,7 @@ export class World {
       }
     });
     this.root.clear(); this.colliders.clear();
-    this.chunks.clear(); this.pending = []; this.palms = [];
+    this.chunks.clear(); this.pending = []; this.palms = []; this.parked = [];
     this.cache = new Map(); this.signs = new Map(); this.styles = new Map();
     this.rain = null; this.sites = []; this.marks = new Map(); this.built = null;
   }
@@ -355,8 +355,9 @@ export class World {
     this.scene.remove(car.group); this.chunk(x, z).add(car.group);
     const angle = horizontal ? (side > 0 ? Math.PI / 2 : -Math.PI / 2) : (side > 0 ? Math.PI : 0);
     car.group.position.set(x, 0, z); car.group.rotation.y = angle + (rand() - 0.5) * 0.06;
-    const long = 2.4, short = 1.15;
-    this.addCollider({ minX: x - (horizontal ? long : short), maxX: x + (horizontal ? long : short), minZ: z - (horizontal ? short : long), maxZ: z + (horizontal ? short : long) });
+    car.speed = 0; car.chunk = this.chunk(x, z);
+    // Pas de collider rigide : la voiture garée peut être bousculée (ou volée) comme la circulation
+    this.parked.push(car);
   }
 
   reserved(x, z, hw, hd) {
@@ -614,9 +615,10 @@ export class World {
     this.sky.position.copy(focus);
     this.sun.position.copy(focus).add(this.sunOffset);
     this.sun.target.position.copy(focus);
+    const cull = this.cullDist ?? 420;
     for (const zone of this.chunks.values()) {
       const c = zone.userData.center;
-      zone.visible = Math.hypot(c.x - focus.x, c.z - focus.z) < 420;
+      zone.visible = Math.hypot(c.x - focus.x, c.z - focus.z) < cull;
     }
     for (const site of this.sites) {
       site.gem.rotation.y = time * 2;
@@ -644,8 +646,13 @@ export class World {
     return Math.max(0.06, Math.min(1, (d - 10) / 35));
   }
 
-  setShadows(on) {
+  setShadows(on, size = 2048) {
     this.shadows = on;
-    if (this.sun) this.sun.castShadow = on;
+    if (!this.sun) return;
+    this.sun.castShadow = on;
+    if (on && this.sun.shadow.mapSize.x !== size) {
+      this.sun.shadow.mapSize.set(size, size);
+      this.sun.shadow.map?.dispose(); this.sun.shadow.map = null; // force la reconstruction
+    }
   }
 }
