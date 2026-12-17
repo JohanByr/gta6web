@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createRig, play } from './models.js';
-import { Pilot, randomPilot, nearestNode, DIRS, LANE, nodePos } from './city.js';
+import { Pilot, randomPilot, nearestNode, DIRS, LANE, nodePos, groundY, slopeAt } from './city.js';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
@@ -82,6 +82,7 @@ class Character extends Entity {
       this.rig.mixer.update(dt);
     }
     collide(this.position, 0.6, colliders);
+    this.position.y = groundY(this.position.x, this.position.z); // suit le relief
   }
 }
 
@@ -304,12 +305,28 @@ export class Car extends Entity {
       for (const x of [-0.62, 0.62]) solid(this.group, new THREE.BoxGeometry(0.42, 0.16, 0.12), material, x, st.top - 0.26, z);
     };
     lamp(h + 0.23, 0xfff3c4, 2); lamp(-h - 0.23, 0xff2438, 1.4);
+    // Finitions : pare-chocs, jonc chromé, rétroviseurs
+    for (const z of [h + 0.02, -h - 0.02]) solid(this.group, new THREE.BoxGeometry(st.width + 0.06, 0.3, 0.3), BLACK, 0, 0.55, z);
+    for (const sx of [-1, 1]) {
+      solid(this.group, new THREE.BoxGeometry(0.05, 0.12, h * 1.7), RIM, sx * (st.width / 2 + 0.16), st.top - 0.5, 0); // jonc chromé
+      solid(this.group, new THREE.BoxGeometry(0.28, 0.16, 0.12), BLACK, sx * (st.width / 2 + 0.28), Math.max(1, st.top - 0.2), (st.cab[6]) * 0.5); // rétroviseur
+    }
     mergeParts(this.group);
-    this.speed = 0;
+    this.group.rotation.order = 'YXZ'; // lacet (y) puis tangage (x) : la voiture s'incline dans la pente
+    this.speed = 0; this.pitch = 0;
   }
   move(dt) {
     this.position.x += Math.sin(this.group.rotation.y) * this.speed * dt;
     this.position.z += Math.cos(this.group.rotation.y) * this.speed * dt;
+    this.settle();
+  }
+  // Pose la voiture sur le relief et l'incline selon la pente dans le sens de la marche
+  settle() {
+    const x = this.position.x, z = this.position.z;
+    this.position.y = groundY(x, z);
+    const s = slopeAt(x, z), rise = s.gx * Math.sin(this.group.rotation.y) + s.gz * Math.cos(this.group.rotation.y);
+    this.pitch += (Math.atan(rise) - this.pitch) * 0.25;
+    this.group.rotation.x = this.pitch;
   }
   // Conduite par le joueur (n'importe quelle voiture volée). Renvoie la force du choc contre le décor (0 = aucun)
   // Vitesse de pointe ~45 u = 180 km/h au compteur (×4)

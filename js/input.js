@@ -27,6 +27,7 @@ export class InputManager {
     const clamp = v => Math.max(-1, Math.min(1, v));
     this.axis.x = clamp(this.held.right - this.held.left + dead(pad?.axes[0] ?? 0));
     this.axis.y = clamp(this.held.up - this.held.down - dead(pad?.axes[1] ?? 0));
+    this.look = { x: dead(pad?.axes[2] ?? 0), y: dead(pad?.axes[3] ?? 0) }; // stick droit : caméra
   }
   pressed(action) { return !!this.held[action] && !this.previous[action]; }
 }

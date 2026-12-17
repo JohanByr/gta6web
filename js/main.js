@@ -11,7 +11,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { loadModels } from './models.js';
-import { START, SITES, SAFEHOUSES, SECOURS, EXTRACTIONS, ROAD_HALF, pilotNear, randomSidewalk, randomPilot } from './city.js';
+import { START, SITES, SAFEHOUSES, SECOURS, EXTRACTIONS, ROAD_HALF, generateCity, groundY, pilotNear, randomSidewalk, randomPilot } from './city.js';
 import { PlayerController, PartnerAI, PlayerCar, TrafficCar, PoliceCar, Guard, Pedestrian, Effects, bumpCars } from './entities.js';
 
 const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('game'), antialias: true });
@@ -73,7 +73,20 @@ const ui = new UI(state, {
 const sirens = [0xff2040, 0x2060ff].map(color => { const l = new THREE.PointLight(color, 0, 28, 1.5); scene.add(l); return l; });
 
 let player, partner, car, heroCar, loose = [], traffic = [], police = [], guards = [], pedestrians = [];
-let camYaw = Math.PI, fov = 58;
+let camYaw = Math.PI, fov = 58, camUserYaw = 0, camPitch = 0;
+// Caméra libre : glisser la souris (ou stick droit) fait pivoter/incliner la vue
+{
+  const canvas = document.getElementById('game');
+  let dragging = false, lastX = 0, lastY = 0;
+  const cl = (v, a, b) => Math.max(a, Math.min(b, v));
+  canvas.addEventListener('mousedown', e => { if (e.button === 0) { dragging = true; lastX = e.clientX; lastY = e.clientY; } });
+  addEventListener('mouseup', () => { dragging = false; });
+  addEventListener('mousemove', e => {
+    if (!dragging) return;
+    camUserYaw -= (e.clientX - lastX) * 0.006; camPitch = cl(camPitch - (e.clientY - lastY) * 0.06, -3, 11);
+    lastX = e.clientX; lastY = e.clientY;
+  });
+}
 let alarm = null, grab = 0, lost = 0, extract = 0; // secondes avant la police, temps de contact, temps sans être vu, temps d'attente à l'extraction
 let paused = false, driving = false, shake = 0, cooldown = 0, crewTime = 0, time = 0, message = '', messageTime = 0;
 const hint = text => { document.getElementById('keys').textContent = text; };
@@ -94,18 +107,21 @@ function applyQuality() {
 }
 
 function start() {
-  audio.init(); state.reset(); state.phase = 'heist';
+  audio.init();
+  generateCity();          // nouvelle carte (relief + emplacements) à chaque partie
+  state.reset(); state.phase = 'heist';
   [player, partner, ...loose, ...traffic, ...police, ...guards, ...pedestrians].forEach(e => e?.remove());
   effects.clear(); ui.stopPick();
+  world.built = null;      // force la reconstruction de la ville (la carte a changé)
   world.load(state.weather);
   applyQuality();
   bloom.strength = world.params.bloom;
   grade.uniforms.vignette.value = state.weather === 'night' ? 0.55 : 0.4;
-  const [sx, sz] = START.car, lowQ = state.quality === 'low';
+  const [sx, sz] = START.car, lowQ = state.quality === 'low', gy = groundY(sx, sz);
   player = new PlayerController(scene); partner = new PartnerAI(scene); car = heroCar = new PlayerCar(scene);
   loose = [car]; // voitures conduisibles libres (de départ + volées)
-  car.position.set(sx, 0, sz); car.group.rotation.y = START.yaw;
-  player.position.set(sx - 1, 0, sz - 4.5); partner.position.set(sx - 3, 0, sz - 6.5);
+  car.position.set(sx, gy, sz); car.group.rotation.y = START.yaw; car.settle();
+  player.position.set(sx - 1, gy, sz - 4.5); partner.position.set(sx - 3, gy, sz - 6.5);
   traffic = Array.from({ length: lowQ ? 9 : 14 }, (_, i) => new TrafficCar(scene, pilotNear(sx, sz, 60, 320), i));
   pedestrians = Array.from({ length: lowQ ? 8 : 14 }, (_, i) => {
     const s = sidewalkNear(sx, sz, 5, 160) ?? randomSidewalk();
@@ -416,19 +432,23 @@ renderer.setAnimationLoop(() => {
   const focus = driving ? car.position : player.position;
   if (active) {
     effects.update(dt); world.update(dt, time, focus); ui.updatePick(dt);
-    // En voiture : caméra qui suit le cap avec un peu de retard. À pied : derrière le personnage, orientée vers le nord (-z).
+    // Caméra libre : stick droit de la manette en plus de la souris
+    camUserYaw -= (input.look?.x ?? 0) * 2.2 * dt; camPitch = Math.max(-3, Math.min(11, camPitch - (input.look?.y ?? 0) * 8 * dt));
+    // En conduite, la vue se recentre doucement derrière la voiture
+    if (driving && Math.abs(car.speed) > 6) { camUserYaw *= Math.exp(-1.6 * dt); camPitch *= Math.exp(-1.2 * dt); }
     const wantYaw = driving ? car.group.rotation.y : Math.PI;
     camYaw += Math.atan2(Math.sin(wantYaw - camYaw), Math.cos(wantYaw - camYaw)) * (1 - Math.exp(-(driving ? 3.2 : 4) * dt));
-    const fwd = Math.abs(car.speed);
-    const back = driving ? 12.5 + fwd * 0.14 : 10.5, height = driving ? 5.6 + fwd * 0.03 : 7.4, ahead = driving ? 10 : 7;
-    goal.set(focus.x - Math.sin(camYaw) * back, height, focus.z - Math.cos(camYaw) * back);
+    const eff = camYaw + camUserYaw, fwd = Math.abs(car.speed);
+    const back = driving ? 12.5 + fwd * 0.14 : 10.5, height = (driving ? 5.6 + fwd * 0.03 : 7.4) + camPitch, ahead = driving ? 10 : 7;
+    goal.set(focus.x - Math.sin(eff) * back, focus.y + height, focus.z - Math.cos(eff) * back);
     camera.position.lerp(goal, 1 - Math.exp(-(driving ? 9 : 7) * dt));
-    look.lerp(lookGoal.set(focus.x + Math.sin(camYaw) * ahead, driving ? 1.2 : 1.5, focus.z + Math.cos(camYaw) * ahead), 1 - Math.exp(-10 * dt));
+    look.lerp(lookGoal.set(focus.x + Math.sin(eff) * ahead, focus.y + (driving ? 1.2 : 1.5), focus.z + Math.cos(eff) * ahead), 1 - Math.exp(-10 * dt));
     camera.lookAt(look);
     const wantFov = driving ? 58 + Math.min(fwd, 36) * 0.5 : 56;
     fov += (wantFov - fov) * (1 - Math.exp(-4 * dt));
     if (Math.abs(camera.fov - fov) > 0.05) { camera.fov = fov; camera.updateProjectionMatrix(); }
-    grade.uniforms.blur.value += ((driving ? Math.max(0, fwd - 20) / 28 : 0) - grade.uniforms.blur.value) * (1 - Math.exp(-5 * dt));
+    // Flou de vitesse réduit (démarre plus tard, plafonne plus bas)
+    grade.uniforms.blur.value += ((driving ? Math.max(0, fwd - 30) / 70 : 0) - grade.uniforms.blur.value) * (1 - Math.exp(-5 * dt));
     document.getElementById('speedo').classList.toggle('hidden', !driving);
     document.getElementById('kmh').textContent = Math.round(fwd * 4);
     shake = Math.max(0, shake - dt * 3);
