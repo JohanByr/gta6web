@@ -15,10 +15,11 @@ Puis ouvrir http://localhost:8000.
 | ZQSD / flèches | Bouger, conduire |
 | Souris (glisser) / stick droit | Tourner la caméra |
 | Maj | Courir (fait du bruit) |
-| E | Forcer le coffre, ordre au partenaire |
+| E | Action de braquage · entrer dans un magasin · ordre au partenaire |
 | F | Monter dans la voiture la plus proche (volée), descendre |
 | H | Klaxon |
-| Espace | À pied : coup de poing · près d'un coffre : crochetage · en voiture : drift / coup de portière |
+| Espace | À pied : utiliser l'arme (frapper / tirer) · braquage · en voiture : drift / coup de portière |
+| G · 1/2/3/4 | Changer d'arme |
 | M / Tab | Carte de la ville et contrats |
 | Échap | Pause |
 
@@ -26,11 +27,17 @@ La manette est prise en charge.
 
 ## Contenu
 
-Une ville ouverte d'environ 1 km avec quatre quartiers (centre-ville, plage, zone industrielle, marina), quatre braquages libres (contrats bonus tirés au sort : silencieux, éclair, sans casse), cinq planques et deux extractions de secours (hélicoptère et bateau, 25 % de commission). Une planque est grillée si la police te suit jusque-là.
+Ville ouverte d'environ 1 km, **re-générée à chaque partie** (relief 3D, emplacements des braquages, des planques et des magasins), avec quatre quartiers (centre-ville, plage, zone industrielle, marina).
 
-On peut voler n'importe quelle voiture (circulation ou garée) avec F, et frapper les passants à pied avec Espace. La voiture monte jusqu'à ~180 km/h au compteur (moteur à fond). Mini-carte orientée façon GPS : l'avant du joueur est toujours vers le haut.
+**Terrain 3D en relief** : vraies collines, routes en pente, voitures qui s'inclinent. **Caméra libre** à la souris / au stick droit.
 
-Trois météos, circulation et piétons qui se renouvellent autour du joueur, police qui suit les routes, boutique d'améliorations (sauvegardée en localStorage) et audio entièrement généré avec la Web Audio API.
+**Cinq types de braquage** tirés au sort : crochetage de coffre, piratage (mini-jeu), casse de vitrines, braquage à main armée (arme requise), fourgon blindé. Chaque local est un vrai bâtiment fermé dont le toit se masque quand on entre. Contrats bonus (silencieux, éclair, sans casse).
+
+**Armes** : poings, batte, pistolet, fusil — à acheter à l'armurerie. La police riposte au flingue à partir de 3 étoiles, et ses voitures peuvent être neutralisées. Plus d'étoiles = plus de voitures, plus rapides.
+
+**Magasins ouverts** (repères colorés sur la carte) pour dépenser l'argent : armurerie (armes), garage (améliorations moteur/blindage/discrétion), concessionnaire (voitures à garder), boutique (apparence). Entrer avec E.
+
+Cinq planques et deux extractions de secours (hélicoptère et bateau, 25 % de commission) ; une planque est grillée si la police te suit. On peut voler n'importe quelle voiture. Vitesse de pointe ~180 km/h. Trois météos, circulation et piétons qui se renouvellent autour du joueur. Sauvegarde en localStorage, audio entièrement généré (Web Audio API).
 
 ## Performances
 
