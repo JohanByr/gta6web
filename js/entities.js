@@ -137,7 +137,7 @@ export class Pedestrian extends Character {
 }
 
 export class PlayerController extends Character {
-  constructor(scene) { super(scene, 0xff3d9a, 'mannequin', 0xff3d9a); this.swing = 0; }
+  constructor(scene, color = 0xff3d9a) { super(scene, color, 'mannequin', color); this.swing = 0; }
   punch() { this.swing = 0.3; }
   // Renvoie true si le joueur court (source de bruit)
   update(dt, axis, run, colliders) {
@@ -345,8 +345,8 @@ export class Car extends Entity {
 }
 
 export class PlayerCar extends Car {
-  constructor(scene) {
-    super(scene, 0xff3d9a, 'sports'); this.group.rotation.y = Math.PI;
+  constructor(scene, style = 'sports', color = 0xff3d9a) {
+    super(scene, color, style); this.group.rotation.y = Math.PI;
     // Lueur néon sous la caisse
     const c = document.createElement('canvas'); c.width = c.height = 128;
     const g = c.getContext('2d'), grad = g.createRadialGradient(64, 64, 4, 64, 64, 64);
@@ -410,6 +410,14 @@ export class PoliceCar extends Car {
     for (const x of [-1.05, 1.05]) part(this.group, 0.06, 0.42, 1.7, 0xf4f4f6, x, 0.82, 0);
     part(this.group, 1.5, 0.08, 0.2, 0x111118, 0, 1.92, -0.2);
     this.stun = 0; this.push = new THREE.Vector3(); this.phase = 0; this.pilot = null;
+    this.hp = 70; this.dead = false; this.fireCd = 1 + Math.random(); // temps avant le premier tir
+  }
+  // Encaisse des dégâts (balles, chocs) ; renvoie true quand la voiture vient d'être neutralisée
+  damage(v) {
+    if (this.dead) return false;
+    this.hp -= v;
+    if (this.hp <= 0) { this.dead = true; this.speed = 0; return true; }
+    return false;
   }
   // Fait apparaître la voiture sur une route, loin du joueur
   spawn(pilot) {
@@ -424,6 +432,13 @@ export class PoliceCar extends Car {
     this.stun = 1.5; this.speed = 0;
   }
   update(dt, time, target, colliders) {
+    this.fireCd = Math.max(0, this.fireCd - dt);
+    if (this.dead) { // épave : ralentit et s'arrête, gyrophares éteints
+      this.speed *= Math.max(0, 1 - 2 * dt); this.move(dt);
+      this.bulbs.forEach(b => { b.material.emissiveIntensity = 0.05; });
+      this.group.rotation.z += (0.12 - this.group.rotation.z) * dt; // légèrement de travers
+      return;
+    }
     this.phase = Math.floor(time * 6) % 2;
     this.bulbs.forEach((bulb, i) => { bulb.material.emissiveIntensity = this.phase === i ? 2 : 0.15; });
     this.stun = Math.max(0, this.stun - dt);
@@ -463,6 +478,25 @@ export class Effects {
     this.skidGeo = new THREE.BoxGeometry(0.35, 0.02, 1.1);
     this.sparkMat = new THREE.MeshBasicMaterial({ color: 0xffc93c });
     this.skidMat = new THREE.MeshBasicMaterial({ color: 0x0b0914 });
+    this.tracerMat = new THREE.MeshBasicMaterial({ color: 0xfff1a0, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false, fog: false });
+    this.flashMat = new THREE.MeshBasicMaterial({ color: 0xffd36b, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false });
+    this.smokeMat = new THREE.MeshBasicMaterial({ color: 0x3a3a44, transparent: true, opacity: 0.6, depthWrite: false });
+    this.flashGeo = new THREE.SphereGeometry(0.35, 6, 6);
+    this.smokeGeo = new THREE.SphereGeometry(0.8, 6, 6);
+  }
+  // Traceur lumineux entre deux points (tir)
+  tracer(from, to) {
+    const d = new THREE.Vector3().subVectors(to, from), len = d.length() || 0.1;
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, len), this.tracerMat);
+    mesh.position.copy(from).addScaledVector(d, 0.5); mesh.lookAt(to); mesh.userData.disposeGeo = true;
+    this.scene.add(mesh); this.items.push({ mesh, life: 0.07 });
+    this.add(this.flashGeo, this.flashMat.clone(), from, 0.06).userData.disposeMat = true; // éclair de bouche
+  }
+  smoke(position) {
+    for (let i = 0; i < 3; i++) {
+      const v = new THREE.Vector3((Math.random() - 0.5) * 2, 2 + Math.random() * 2, (Math.random() - 0.5) * 2);
+      const m = this.add(this.smokeGeo, this.smokeMat.clone(), position, 1.2, v); m.position.y += 1; m.userData.disposeMat = true;
+    }
   }
   add(geometry, material, position, life, velocity) {
     const mesh = new THREE.Mesh(geometry, material);
@@ -488,6 +522,8 @@ export class Effects {
       if (item.velocity) { item.velocity.y -= 20 * dt; item.mesh.position.addScaledVector(item.velocity, dt); }
       if (item.life > 0) return true;
       this.scene.remove(item.mesh);
+      if (item.mesh.userData.disposeGeo) item.mesh.geometry.dispose();
+      if (item.mesh.userData.disposeMat) item.mesh.material.dispose();
       return false;
     });
   }

@@ -22,8 +22,15 @@ export const DISTRICTS = {
 export const districtOf = (x, z) => (x < 0 ? (z < 0 ? 'centre' : 'usine') : (z < 0 ? 'plage' : 'marina'));
 
 // ---------- Données re-générées (liaisons vivantes : les autres modules voient les nouvelles valeurs) ----------
-export let SITES = [], SAFEHOUSES = [], SECOURS = [], EXTRACTIONS = [], RESERVED = [], START = { car: [0, 0], yaw: 0 };
+export let SITES = [], SAFEHOUSES = [], SECOURS = [], EXTRACTIONS = [], RESERVED = [], SHOPS = [], START = { car: [0, 0], yaw: 0 };
 export let SEED = 1;
+
+const SHOP_DEFS = [
+  { id: 'armory', name: 'Armurerie', kind: 'armory', color: '#ff5c5c' },
+  { id: 'garage', name: 'Garage', kind: 'garage', color: '#5cff9e' },
+  { id: 'dealer', name: 'Concession', kind: 'dealer', color: '#5cc8ff' },
+  { id: 'wear', name: 'Boutique', kind: 'wear', color: '#ffd05c' },
+];
 
 // ---------- Relief ----------
 // Un petit jeu de sinusoïdes déphasées + un affaissement vers la mer à l'est.
@@ -131,9 +138,17 @@ export function generateCity(seed = (Math.random() * 1e9) | 0) {
   EXTRACTIONS = [...SAFEHOUSES, ...SECOURS];
   START = { car: SAFEHOUSES[0].pos, yaw: Math.PI / 2 };
 
+  // Magasins où dépenser l'argent, dans des coins de pâtés libres
+  const allBlocks = [].concat(...['centre', 'plage', 'usine', 'marina'].map(blocksOf));
+  SHOPS = SHOP_DEFS.map(def => {
+    const [bx, bz] = take(allBlocks), [cx, cz] = blockCenter(bx, bz);
+    return { ...def, pos: [cx + 30, cz - 30], r: 7 };
+  });
+
   RESERVED = [
     ...SITES.map(s => [(s.room.minX + s.room.maxX) / 2, (s.room.minZ + s.room.maxZ) / 2, 22, 18]),
     ...SAFEHOUSES.map(s => [s.pos[0], s.pos[1], 16, 16]),
+    ...SHOPS.map(s => [s.pos[0], s.pos[1], 12, 12]),
     [SECOURS[0].pos[0], SECOURS[0].pos[1], 26, 26],
   ];
 
@@ -142,6 +157,7 @@ export function generateCity(seed = (Math.random() * 1e9) | 0) {
   const flatten = (x, z, r, fade) => pads.push({ x, z, r, fade, h: baseHeight(x, z) });
   for (const s of SITES) flatten((s.room.minX + s.room.maxX) / 2, (s.room.minZ + s.room.maxZ) / 2, 30, 26);
   for (const s of SAFEHOUSES) flatten(s.pos[0], s.pos[1], 15, 20);
+  for (const s of SHOPS) flatten(s.pos[0], s.pos[1], 12, 16);
   flatten(SECOURS[0].pos[0], SECOURS[0].pos[1], 22, 24);
   flatten(SECOURS[1].pos[0], SECOURS[1].pos[1], 30, 20);
   flatten(START.car[0], START.car[1], 20, 26);

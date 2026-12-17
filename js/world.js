@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { Car, CAR_STYLES } from './entities.js';
 import {
-  P, N, ORIGIN, SIZE, ROAD_HALF, BOUNDS, SEA_X, SITES, SAFEHOUSES, SECOURS, RESERVED,
+  P, N, ORIGIN, SIZE, ROAD_HALF, BOUNDS, SEA_X, SITES, SAFEHOUSES, SECOURS, SHOPS, RESERVED,
   blockCenter, districtOf, roadLine, groundY,
 } from './city.js';
 
@@ -147,7 +147,7 @@ export class World {
     this.chunks = new Map(); this.pending = []; this.palms = []; this.parked = []; this.roofs = [];
     this.cache = new Map(); this.signs = new Map(); this.styles = new Map();
     this.rain = null; this.built = null; this.shadows = true;
-    this.sites = []; this.marks = new Map(); this.targetId = null;
+    this.sites = []; this.marks = new Map(); this.shops = []; this.targetId = null;
   }
 
   clear() {
@@ -161,7 +161,7 @@ export class World {
     this.root.clear(); this.colliders.clear();
     this.chunks.clear(); this.pending = []; this.palms = []; this.parked = []; this.roofs = [];
     this.cache = new Map(); this.signs = new Map(); this.styles = new Map();
-    this.rain = null; this.sites = []; this.marks = new Map(); this.built = null;
+    this.rain = null; this.sites = []; this.marks = new Map(); this.shops = []; this.built = null;
   }
 
   // La ville déjà construite est réutilisée si la météo ne change pas
@@ -291,6 +291,7 @@ export class World {
     this.buildBlocks(w, rand);
     SITES.forEach(site => this.buildStore(site, w));
     SAFEHOUSES.forEach(h => this.buildSafehouse(h));
+    SHOPS.forEach(s => this.buildShop(s, w));
     this.buildHeliport();
     this.buildDock();
     this.buildBoundary();
@@ -550,6 +551,20 @@ export class World {
     ring.rotation.x = -Math.PI / 2; ring.position.set(x, gy + 0.15, z); this.live.add(ring);
     const beacon = this.beacon(x, z, 0x3ee68a, h.r * 0.45);
     this.marks.set(h.id, { beacon, ring, base: 0x3ee68a });
+  }
+
+  // Magasin : petit bâtiment éclairé avec enseigne + faisceau de couleur, où dépenser l'argent
+  buildShop(shop, w) {
+    const [x, z] = shop.pos, gy = groundY(x, z), col = new THREE.Color(shop.color).getHex();
+    this.box(14, 6, 12, 0x2b2b38, x, gy + 3, z);                           // corps
+    this.col(x, z, 14, 12);
+    this.box(14.6, 0.6, 12.6, col, x, gy + 6.1, z, { emissive: col, emissiveIntensity: 1.4 });  // corniche néon
+    this.box(14.4, 3.2, 12.4, 0x101018, x, gy + 1.7, z, { emissive: col, emissiveIntensity: 0.4, metalness: 0.4, roughness: 0.3 }); // vitrine
+    this.box(3, 3, 0.4, 0x0a0a12, x, gy + 1.5, z + 6.1);                   // porte
+    this.sign(x, z, 14, 12, [0, 1], shop.name.toUpperCase(), col, (w?.glow ?? 0.6) + 0.5, gy);
+    const beacon = this.beacon(x, z, col, 2.4);
+    beacon.material.opacity = 0.18;
+    this.shops.push({ ...shop, beacon });
   }
 
   buildHeliport() {

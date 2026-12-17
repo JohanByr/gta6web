@@ -1,4 +1,4 @@
-import { UPGRADES, MAX_LEVEL } from './state.js';
+import { UPGRADES, MAX_LEVEL, WEAPONS, WEAPON_ORDER, CARS_FOR_SALE, OUTFITS } from './state.js';
 import { ORDERS } from './entities.js';
 import { N, P, ORIGIN, ROAD_HALF, DISTRICTS, SAFEHOUSES, SECOURS, roadLine } from './city.js';
 
@@ -25,10 +25,10 @@ export class UI {
     bind('close-map', actions.resume);
     bind('resume', actions.resume);
     bind('quit', actions.quit);
-    bind('next', actions.next);
+    bind('next', () => (this.shopInWorld ? actions.resume() : actions.next()));
     bind('replay', actions.replay);
     bind('radio', actions.radio);
-    bind('to-shop', () => this.shop());
+    bind('to-shop', () => { this.shopInWorld = false; this.shop('garage'); });
     bind('fullscreen', () => {
       if (document.fullscreenElement) document.exitFullscreen();
       else document.documentElement.requestFullscreen().catch(() => {});
@@ -57,11 +57,12 @@ export class UI {
     else if (index >= 0) el.click();
   }
 
-  hud(order) {
+  hud(order, weaponName) {
     const { save, stars, noise, hp } = this.state;
     $('money').textContent = money(save.money);
     $('stars').textContent = '★'.repeat(stars) + '☆'.repeat(5 - stars);
     $('partner').textContent = 'Partenaire : ' + ORDERS[order];
+    if (weaponName) $('weapon').textContent = '🔫 ' + weaponName;
     $('noise').value = noise; $('hp').value = hp;
   }
 
@@ -95,6 +96,7 @@ export class UI {
     };
     for (const h of data.safehouses) blip(h, h.burned ? '#ff3355' : '#3ee68a', 4.5, true);
     for (const h of data.secours) blip(h, '#29e7e0', 4.5, true);
+    for (const s of data.shops ?? []) blip(s, s.color, 4, true);
     for (const s of data.sites) if (!s.looted) blip(s, '#ffd23f', 4.5, true);
     if (data.waypoint) {
       blip(data.waypoint, '#ffffff', 5);
@@ -141,6 +143,7 @@ export class UI {
     };
     for (const h of data.safehouses) mark(h, h.burned ? '#ff3355' : '#3ee68a', h.name, false);
     for (const h of data.secours) mark(h, '#29e7e0', h.name, false);
+    for (const s of data.shops ?? []) mark(s, s.color, s.name, true);
     for (const s of data.sites) mark(s, s.looted ? '#777' : '#ffd23f', s.name);
     if (data.waypoint) { c.strokeStyle = '#ff3d9a'; c.lineWidth = 3; c.beginPath(); c.arc(px(data.waypoint.x), px(data.waypoint.z), 13, 0, Math.PI * 2); c.stroke(); }
     for (const p of data.police) mark(p, '#ff2040', null, false);
@@ -160,9 +163,10 @@ export class UI {
     this.show('mapview');
   }
 
-  startPick() {
+  startPick(need = 3, label = 'Espace pour bloquer la goupille') {
     const width = 16 + this.state.save.upgrades.stealth * 3;
-    this.pick = { width, start: 10 + Math.random() * (80 - width), t: 0, value: 0, pins: 0 };
+    this.pick = { width, start: 10 + Math.random() * (80 - width), t: 0, value: 0, pins: 0, need };
+    $('lockpick').querySelector('p').textContent = label;
     $('lockpick').classList.remove('hidden');
     this.drawPick();
   }
@@ -177,11 +181,11 @@ export class UI {
     this.pick.value = Math.abs((this.pick.t % 200) - 100);
     this.drawPick();
   }
-  // Renvoie 'hit', 'miss' ou 'open' (3 goupilles réussies)
+  // Renvoie 'hit', 'miss' ou 'open' (toutes les goupilles réussies)
   pressPick() {
     const p = this.pick;
     if (p.value < p.start || p.value > p.start + p.width) return 'miss';
-    if (++p.pins >= 3) { this.stopPick(); return 'open'; }
+    if (++p.pins >= p.need) { this.stopPick(); return 'open'; }
     p.start = 10 + Math.random() * (80 - p.width);
     return 'hit';
   }
@@ -206,16 +210,42 @@ export class UI {
     this.show('result');
   }
 
-  shop() {
-    const { save } = this.state;
-    $('items').replaceChildren(...Object.entries(UPGRADES).map(([id, { label }]) => {
-      const level = save.upgrades[id], button = document.createElement('button');
-      const full = level >= MAX_LEVEL;
-      button.textContent = `${label} ${level}/${MAX_LEVEL} : ${full ? 'maximum' : money(this.state.price(id))}`;
-      button.disabled = full || save.money < this.state.price(id);
-      button.onclick = () => { if (this.state.buy(id)) this.shop(); };
-      return button;
-    }));
+  // kind : 'garage' (améliorations), 'armory' (armes), 'dealer' (voitures), 'wear' (apparence)
+  shop(kind = 'garage', inWorld = this.shopInWorld) {
+    this.shopKind = kind; this.shopInWorld = inWorld;
+    $('next').textContent = inWorld ? 'Fermer' : 'Retour en ville';
+    const { save } = this.state, st = this.state;
+    const btn = (text, disabled, onclick, on = false) => {
+      const b = document.createElement('button'); b.textContent = text; b.disabled = disabled; b.onclick = onclick;
+      if (on) b.classList.add('on'); return b;
+    };
+    let title = 'Garage — Améliorations', items = [];
+    if (kind === 'garage') {
+      items = Object.entries(UPGRADES).map(([id, { label }]) => {
+        const level = save.upgrades[id], full = level >= MAX_LEVEL;
+        return btn(`${label} ${level}/${MAX_LEVEL} — ${full ? 'maximum' : money(st.price(id))}`, full || save.money < st.price(id), () => { if (st.buy(id)) this.shop(kind); });
+      });
+    } else if (kind === 'armory') {
+      title = 'Armurerie';
+      items = WEAPON_ORDER.filter(id => id !== 'fist').map(id => {
+        const w = WEAPONS[id], owned = save.weapons[id];
+        return btn(`${w.name} — ${owned ? 'possédé' : money(w.price)}`, owned || save.money < w.price, () => { if (st.buyWeapon(id)) this.shop(kind); }, owned);
+      });
+    } else if (kind === 'dealer') {
+      title = 'Concessionnaire';
+      items = CARS_FOR_SALE.map(c => {
+        const owned = save.cars.includes(c.id), equipped = save.car === c.id;
+        return btn(`${c.name} — ${equipped ? 'équipée' : owned ? 'choisir' : money(c.price)}`, (!owned && save.money < c.price) || equipped, () => { if (st.buyCar(c)) this.shop(kind); }, equipped);
+      });
+    } else if (kind === 'wear') {
+      title = 'Boutique — Apparence';
+      items = OUTFITS.map(o => {
+        const owned = save.outfits.includes(o.id), equipped = save.outfit === o.id;
+        return btn(`${o.name} — ${equipped ? 'portée' : owned ? 'choisir' : money(o.price)}`, (!owned && save.money < o.price) || equipped, () => { if (st.buyOutfit(o)) this.shop(kind); }, equipped);
+      });
+    }
+    $('shop-title').textContent = title;
+    $('items').replaceChildren(...items);
     this.show('shop');
   }
 }

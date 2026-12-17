@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { GameState } from './state.js';
+import { GameState, WEAPONS, CARS_FOR_SALE, OUTFITS } from './state.js';
 import { InputManager } from './input.js';
 import { AudioEngine } from './audio.js';
 import { World } from './world.js';
@@ -12,7 +12,7 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { loadModels } from './models.js';
 import { START, SITES, SAFEHOUSES, SECOURS, EXTRACTIONS, ROAD_HALF, generateCity, groundY, pilotNear, randomSidewalk, randomPilot } from './city.js';
-import { PlayerController, PartnerAI, PlayerCar, TrafficCar, PoliceCar, Guard, Pedestrian, Effects, bumpCars } from './entities.js';
+import { PlayerController, PartnerAI, PlayerCar, TrafficCar, PoliceCar, Guard, Pedestrian, Effects, bumpCars, sees } from './entities.js';
 
 const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('game'), antialias: true });
 let maxRatio = Math.min(devicePixelRatio, 1.5), ratio = maxRatio;
@@ -118,7 +118,9 @@ function start() {
   bloom.strength = world.params.bloom;
   grade.uniforms.vignette.value = state.weather === 'night' ? 0.55 : 0.4;
   const [sx, sz] = START.car, lowQ = state.quality === 'low', gy = groundY(sx, sz);
-  player = new PlayerController(scene); partner = new PartnerAI(scene); car = heroCar = new PlayerCar(scene);
+  const carDef = CARS_FOR_SALE.find(c => c.id === state.save.car) ?? CARS_FOR_SALE[3];
+  const outfit = OUTFITS.find(o => o.id === state.save.outfit) ?? OUTFITS[0];
+  player = new PlayerController(scene, outfit.color); partner = new PartnerAI(scene); car = heroCar = new PlayerCar(scene, carDef.style, carDef.color);
   loose = [car]; // voitures conduisibles libres (de départ + volées)
   car.position.set(sx, gy, sz); car.group.rotation.y = START.yaw; car.settle();
   player.position.set(sx - 1, gy, sz - 4.5); partner.position.set(sx - 3, gy, sz - 6.5);
@@ -196,17 +198,66 @@ function exitCar() {
   partner.position.copy(car.position).x += 3;
 }
 
-// Coup de poing : les piétons devant toi sont projetés au sol (et ça fait du bruit)
-function punch() {
-  player.punch(); shake = 0.25;
+// Utilise l'arme courante (poings/batte en mêlée, pistolet/fusil au tir)
+function useWeapon() {
+  const w = WEAPONS[state.weapon];
+  if (state.fireCd > 0) return;
+  state.fireCd = w.rate;
+  if (w.melee) melee(w); else shoot(w);
+}
+
+// Mêlée : projette au sol les piétons devant toi, casse les vitrines du braquage "casse"
+function melee(w) {
+  player.punch(); shake = 0.22; audio.swing();
   const fx = Math.sin(player.group.rotation.y), fz = Math.cos(player.group.rotation.y);
   let hit = false;
   for (const p of pedestrians) {
     const dx = p.position.x - player.position.x, dz = p.position.z - player.position.z, d = Math.hypot(dx, dz);
-    if (d < 2.8 && (dx * fx + dz * fz) / (d || 1) > 0.1) { p.hitBy(player.position); effects.sparks(p.position); hit = true; }
+    if (d < w.range && (dx * fx + dz * fz) / (d || 1) > 0.1) { p.hitBy(player.position); effects.sparks(p.position); hit = true; }
   }
-  if (hit) { pedestrians.forEach(p => p.scare(player.position)); audio.crash(); state.addNoise(16); } else audio.beep(false);
+  smashNearbyCases();
+  if (hit) { pedestrians.forEach(p => p.scare(player.position)); audio.crash(); state.addNoise(w.noise); }
 }
+
+// Tir : rayon depuis le joueur dans l'axe de la caméra, touche police / gardes / piétons
+function shoot(w) {
+  const aim = camYaw, dirx = Math.sin(aim), dirz = Math.cos(aim);
+  player.group.rotation.y = aim;
+  const origin = player.position, muzzle = new THREE.Vector3(origin.x + dirx * 1.2, origin.y + 1.3, origin.z + dirz * 1.2);
+  let best = null, bestT = w.range;
+  const consider = (obj, radius, type) => {
+    const ox = obj.position.x - origin.x, oz = obj.position.z - origin.z, t = ox * dirx + oz * dirz;
+    if (t < 0.5 || t > bestT) return;
+    if (Math.abs(ox * dirz - oz * dirx) > radius) return; // écart latéral au rayon
+    if (sees(origin, obj.position, world.colliders)) { best = { obj, type }; bestT = t; }
+  };
+  for (const c of police) if (!c.dead) consider(c, 2.4, 'police');
+  for (const g of guards) if (g.group.visible) consider(g, 1.3, 'guard');
+  for (const p of pedestrians) if (p.group.visible && p.knocked <= 0) consider(p, 1.0, 'ped');
+  const end = best ? new THREE.Vector3(best.obj.position.x, origin.y + 1.1, best.obj.position.z)
+    : new THREE.Vector3(origin.x + dirx * bestT, muzzle.y, origin.z + dirz * bestT);
+  effects.tracer(muzzle, end); audio.shot(); shake = 0.18;
+  state.addNoise(w.noise); state.stars = Math.max(state.stars, 3);
+  if (alarm === null) alarm = 2;
+  if (!best) return;
+  effects.sparks(end);
+  if (best.type === 'police') { if (best.obj.damage(w.dmg)) { effects.smoke(best.obj.position); audio.crash(); say('Voiture de police hors service !'); } }
+  else if (best.type === 'ped') best.obj.hitBy(origin);
+  else if (best.type === 'guard') { const i = guards.indexOf(best.obj); if (i >= 0) { best.obj.remove(); guards.splice(i, 1); } }
+}
+
+// Casse des vitrines à portée (utile au braquage "casse")
+function smashNearbyCases() {
+  const sw = activeSite() && world.sites.find(s => s.id === activeSite().id);
+  if (!sw?.cases) return;
+  for (const glass of sw.cases) {
+    if (!glass.visible) continue;
+    if (Math.hypot(glass.position.x - player.position.x, glass.position.z - player.position.z) < 3.2) {
+      glass.visible = false; effects.sparks(glass.position); state.addNoise(8);
+    }
+  }
+}
+const casesLeft = site => { const sw = world.sites.find(s => s.id === site.id); return sw?.cases.filter(g => g.visible).length ?? 0; };
 
 // Commerce non pillé le plus proche du joueur (dans 70 m)
 function activeSite() {
@@ -219,11 +270,15 @@ function activeSite() {
   return best;
 }
 
+const HEIST_LABEL = { lockpick: 'Crochetage', hack: 'Piratage', smash: 'Casse de vitrines', holdup: 'Braquage à main armée', van: 'Fourgon blindé' };
+
 function updateOnFoot(dt) {
   const running = player.update(dt, input.axis, input.held.run, world.colliders);
   state.addNoise((running ? 9 : -1.5) * dt);
+  // Changer d'arme
+  if (input.pressed('weapon')) state.cycleWeapon();
+  for (const [k, id] of [['w1', 'fist'], ['w2', 'bat'], ['w3', 'pistol'], ['w4', 'rifle']]) if (input.pressed(k)) state.selectWeapon(id);
   const site = activeSite();
-  // Le chrono et le bruit du braquage démarrent quand on entre dans le local
   if (site && !state.hasLoot && state.target !== site && inRoom(player.position, site.room, 4)) state.startHeist(site);
   for (const guard of guards) {
     const near = Math.hypot(guard.position.x - player.position.x, guard.position.z - player.position.z) < 80;
@@ -233,30 +288,67 @@ function updateOnFoot(dt) {
     if (guard.seeing) state.addNoise(35 * dt);
     if (caught) return fail('Un garde t’a attrapé. Évite les cônes jaunes.');
   }
-  const nearVault = site && Math.hypot(player.position.x - site.vault[0], player.position.z - site.vault[1]) < 5;
+  const nearVault = site && Math.hypot(player.position.x - site.vault[0], player.position.z - site.vault[1]) < 6;
   const enter = enterableCar();
-  if (ui.pick) {
-    if (!nearVault) ui.stopPick();
-    else if (input.pressed('drift')) {
-      const outcome = ui.pressPick();
-      audio.beep(outcome !== 'miss');
-      if (outcome === 'miss') state.addNoise(20);
-      if (outcome === 'open') takeLoot(site);
+  const kind = site?.kind ?? 'lockpick';
+  let heistHint = '';
+
+  if (site && !state.hasLoot && state.target === site) {
+    if (kind === 'lockpick' || kind === 'hack') {
+      const need = kind === 'hack' ? 4 : 3;
+      if (ui.pick) {
+        if (!nearVault) ui.stopPick();
+        else if (input.pressed('drift')) {
+          const outcome = ui.pressPick();
+          audio.beep(outcome !== 'miss');
+          if (outcome === 'miss') state.addNoise(kind === 'hack' ? 10 : 20);
+          if (outcome === 'open') takeLoot(site);
+        }
+        heistHint = kind === 'hack' ? 'Espace quand le curseur est dans la zone (piratage)' : 'Espace pour bloquer la goupille';
+      } else if (nearVault) { heistHint = `E : ${HEIST_LABEL[kind]}`; if (input.pressed('interact')) ui.startPick(need, kind === 'hack' ? 'Espace : valider la séquence' : 'Espace pour bloquer la goupille'); }
+      // Le partenaire peut forcer lentement (crochetage/piratage) si tu l'envoies au coffre
+      if (partner.atVault) { crewTime += dt; state.addNoise(5 * dt); if (crewTime > 14) { crewTime = 0; ui.stopPick(); takeLoot(site); } }
+    } else if (kind === 'smash') {
+      heistHint = `Espace : fracasse les vitrines (${casesLeft(site)} restantes)`;
+      if (casesLeft(site) === 0) takeLoot(site);
+    } else if (kind === 'van') {
+      heistHint = `Espace : défonce le fourgon (${Math.max(0, 6 - (site.vanHits ?? 0))} coups)`;
+      if ((site.vanHits ?? 0) >= 6) takeLoot(site);
+    } else if (kind === 'holdup') {
+      if (nearVault) {
+        if (WEAPONS[state.weapon].melee) heistHint = 'Équipe un pistolet/fusil (G) pour menacer';
+        else { site.hold = (site.hold ?? 0) + dt; state.addNoise(26 * dt); state.stars = Math.max(state.stars, 2); heistHint = `Menace la caisse… ${Math.min(100, Math.round((site.hold / 4.5) * 100))} %`; if (site.hold > 4.5) takeLoot(site); }
+      } else heistHint = 'Va au comptoir, arme au poing';
     }
-  } else if (input.pressed('interact')) {
-    if (nearVault) ui.startPick(); else partner.nextOrder();
-  } else if (input.pressed('drift') && !nearVault) {
-    punch(); // Espace = coup de poing quand on n'est pas sur un coffre
   }
-  // Sans ton aide, le partenaire force le coffre lentement et bruyamment
-  if (site && partner.atVault) {
-    crewTime += dt; state.addNoise(5 * dt);
-    if (crewTime > 12) { crewTime = 0; ui.stopPick(); takeLoot(site); }
-  }
+
+  // Magasins : entrer avec E
+  const shop = nearShop();
+  if (shop && !nearVault && input.pressed('interact')) { openShop(shop); return; }
+
+  // Interactions générales
+  if (!ui.pick && !shop && input.pressed('interact') && !(nearVault && (kind === 'lockpick' || kind === 'hack'))) partner.nextOrder();
+  if (input.pressed('drift') && !ui.pick) { heistMelee(); useWeapon(); } // Espace : arme (et casse/fourgon si braquage)
   if (enter && input.pressed('car')) enterCar(enter);
-  hint(nearVault ? 'E forcer le coffre · Espace bloquer la goupille'
-    : site && inRoom(player.position, site.room, 20) && !state.hasLoot ? 'Entre par la porte et évite les cônes de vision · E ordre'
-    : enter ? 'F voler cette voiture · Espace frapper' : state.hasLoot ? 'Butin pris ! Trouve une voiture (F)' : 'Espace frapper · F monter en voiture · M carte');
+
+  hint(heistHint || (shop ? `E : entrer — ${shop.name}`
+    : enter ? `F voler cette voiture · Espace : ${WEAPONS[state.weapon].name}`
+    : state.hasLoot ? 'Butin pris ! Trouve une voiture (F) et file' : `Espace : ${WEAPONS[state.weapon].name} · G arme · F voiture · M carte`));
+}
+
+function nearShop() {
+  return world.shops.find(s => Math.hypot(player.position.x - s.pos[0], player.position.z - s.pos[1]) < s.r);
+}
+function openShop(shop) { paused = true; ui.shop(shop.kind, true); }
+
+// Dégâts de mêlée spécifiques au braquage en cours (casse de vitrines, fourgon)
+function heistMelee() {
+  const site = activeSite();
+  if (!site || state.hasLoot || state.target !== site || !WEAPONS[state.weapon].melee) return;
+  if (site.kind === 'van' && Math.hypot(player.position.x - site.vault[0], player.position.z - site.vault[1]) < 4.5) {
+    site.vanHits = (site.vanHits ?? 0) + 1; effects.sparks(new THREE.Vector3(site.vault[0], groundY(site.vault[0], site.vault[1]) + 1.5, site.vault[1]));
+    audio.crash(); state.addNoise(12); shake = 0.3;
+  }
 }
 
 // Extractions : planque (gratuite, mais grillée si la police te suit) ou secours (hélico / bateau, 25 % de commission)
@@ -321,6 +413,7 @@ function recycle(eye) {
 
 function update(dt) {
   time += dt; state.time += dt; cooldown = Math.max(0, cooldown - dt); messageTime = Math.max(0, messageTime - dt);
+  state.fireCd = Math.max(0, state.fireCd - dt);
   if (driving) updateDriving(dt); else updateOnFoot(dt);
   if (!playing()) return;
   const site = activeSite();
@@ -339,21 +432,32 @@ function update(dt) {
     alarm = Math.max(0, alarm - dt);
     if (!driving) hint(`🚨 Alerte ! Police dans ${Math.ceil(alarm)} s`);
   }
-  if (alarm === 0 && police.length < Math.min(5, Math.max(1, state.stars))) spawnPolice();
+  const wanted = Math.max(1, state.stars);
+  const activeCops = police.filter(c => !c.dead).length;
+  // Plus d'étoiles = plus de voitures (jusqu'à 8) et plus rapides
+  if (alarm === 0 && activeCops < Math.min(2 + wanted, 8)) spawnPolice();
   const target = eye;
   let nearest = Infinity;
   for (const cop of police) {
-    cop.max = driving ? 29 : 9; // à pied, tu peux la distancer en courant
+    cop.max = driving ? 30 + wanted : 9 + wanted * 0.5; // à pied, tu peux la distancer en courant
     cop.update(dt, time, target, world.colliders);
+    if (cop.dead) { cop.deadT = (cop.deadT ?? 0) + dt; if (Math.random() < dt * 2.5) effects.smoke(cop.position); continue; }
     const d = cop.position.distanceTo(target);
     nearest = Math.min(nearest, d);
-    if (driving) {
-      const bump = bumpCars(cop, car);
-      if (bump > 6 && !cooldown) impact(car.position, bump * 0.25);
+    if (driving) { const bump = bumpCars(cop, car); if (bump > 6 && !cooldown) impact(car.position, bump * 0.25); }
+    // Riposte au flingue à partir de 3 étoiles
+    if (wanted >= 3 && d < 46 && cop.fireCd <= 0 && sees(cop.position, target, world.colliders)) {
+      cop.fireCd = 1.0 + Math.random() * 0.9;
+      effects.tracer(new THREE.Vector3(cop.position.x, cop.position.y + 1.4, cop.position.z), new THREE.Vector3(target.x, target.y + 1.1, target.z));
+      audio.shot();
+      if (Math.random() < 0.55) { state.hit(5 + wanted); shake = 0.3; } // certains tirs portent (réduit par le blindage)
     }
   }
-  // Police semée : personne à moins de 120 m pendant 8 secondes
-  if (police.length && nearest > 120) lost += dt; else lost = 0;
+  // Les épaves immobiles disparaissent au bout d'un moment
+  for (let i = police.length - 1; i >= 0; i--) { const c = police[i]; if (c.dead && (c.deadT ?? 0) > 9) { c.remove(); police.splice(i, 1); } }
+  // Police semée : aucun flic actif à moins de 120 m pendant 8 secondes (tu peux aussi les neutraliser)
+  const aliveNear = police.some(c => !c.dead && c.position.distanceTo(target) < 120);
+  if (police.length && !aliveNear) lost += dt; else lost = 0;
   if (lost > 8) {
     police.forEach(p => p.remove()); police = []; lost = 0; alarm = null;
     state.stars = 0; state.noise = 0; say('Police semée !');
@@ -368,7 +472,7 @@ function update(dt) {
   });
   grab = !driving && nearest < 3 ? grab + dt : 0;
   if (grab > 1.2) return fail('Arrêté sur le trottoir. La discrétion, ça s’apprend.');
-  if (state.hp <= 0) return fail('Ta voiture a rendu l’âme au milieu du boulevard.');
+  if (state.hp <= 0) return fail(driving ? 'Ta voiture a explosé au milieu du boulevard.' : 'Tu es tombé sous les balles.');
   audio.setSiren(nearest);
 }
 
@@ -381,6 +485,7 @@ function mapData() {
     sites: state.sites.map(s => ({ ...s, x: s.pos[0], z: s.pos[1] })),
     safehouses: SAFEHOUSES.map(h => ({ ...h, x: h.pos[0], z: h.pos[1], burned: state.burned.has(h.id) })),
     secours: SECOURS.map(h => ({ ...h, x: h.pos[0], z: h.pos[1] })),
+    shops: world.shops.map(s => ({ ...s, x: s.pos[0], z: s.pos[1] })),
     police: police.map(c => ({ x: c.position.x, z: c.position.z })),
     guards: [],
     partner: driving ? null : partner.position,
@@ -406,11 +511,11 @@ renderer.setAnimationLoop(() => {
   input.update();
   ui.navigate(input);
   if (playing()) {
-    const onMap = ui.screen === 'mapview';
+    const onMap = ui.screen === 'mapview', onShop = ui.screen === 'shop';
     if (input.pressed('map')) {
       if (onMap) { paused = false; ui.show(null); } else if (!paused) { paused = true; ui.openMap(mapData()); }
     } else if (input.pressed('pause')) {
-      if (onMap) { paused = false; ui.show(null); } else { paused = !paused; ui.show(paused ? 'pause' : null); }
+      if (onMap || onShop) { paused = false; ui.show(null); } else { paused = !paused; ui.show(paused ? 'pause' : null); }
     }
   }
   if (playing() && !paused) update(dt);
@@ -453,7 +558,7 @@ renderer.setAnimationLoop(() => {
     document.getElementById('kmh').textContent = Math.round(fwd * 4);
     shake = Math.max(0, shake - dt * 3);
     camera.position.x += (Math.random() - 0.5) * shake;
-    ui.hud(partner.order);
+    ui.hud(partner.order, WEAPONS[state.weapon].name);
     document.getElementById('objective').textContent = objective(focus);
     const data = mapData();
     ui.radar({ ...data, player: focus, guards: driving ? [] : guards.filter(g => g.group.visible).map(g => g.position), police: police.map(p => p.position) }, time, camYaw);
@@ -469,8 +574,9 @@ loadModels().finally(() => { playButton.disabled = false; playButton.textContent
 
 // Accès de débogage : ouvrir la page avec #debug
 if (location.hash === '#debug') {
-  window.__dbg = { spawnPolice, state, input, world, scene, camera, renderer, start, takeLoot, enterCar, enterableCar, punch,
+  window.__dbg = { spawnPolice, state, input, world, scene, camera, renderer, start, takeLoot, enterCar, enterableCar, useWeapon, shoot, melee, ui, nearShop,
     get player() { return player; }, get car() { return car; }, get partner() { return partner; }, get loose() { return loose; },
     get guards() { return guards; }, get pedestrians() { return pedestrians; }, get police() { return police; }, get traffic() { return traffic; },
+    get camYaw() { return camYaw; }, set camYaw(v) { camYaw = v; },
     drive(on) { driving = on; player.group.visible = partner.group.visible = !on; } };
 }

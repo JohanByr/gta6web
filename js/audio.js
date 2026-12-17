@@ -38,6 +38,8 @@ export class AudioEngine {
   horn() { this.tone(370, 0.4); this.tone(466, 0.4); }
   beep(ok) { this.tone(ok ? 880 : 160, 0.15); }
   crash() { [90, 63, 41].forEach(f => this.tone(f, 0.3, 'sawtooth', 0.3)); }
+  shot() { this.tone(220, 0.08, 'square', 0.25); this.tone(70, 0.14, 'sawtooth', 0.3); }
+  swing() { this.tone(300, 0.1, 'triangle', 0.18); }
   cash() { [988, 1319, 1760].forEach((f, i) => this.tone(f, 0.18, 'triangle', 0.25, i * 0.07)); }
   toggleRadio() {
     this.init();

@@ -9,11 +9,37 @@ export const UPGRADES = {
 };
 export const MAX_LEVEL = 5;
 
+// Armes : poings toujours dispos ; les autres s'achètent à l'armurerie
+export const WEAPONS = {
+  fist:   { name: 'Poings',   melee: true,  dmg: 14, range: 2.7, rate: 0.32, noise: 10, price: 0 },
+  bat:    { name: 'Batte',    melee: true,  dmg: 32, range: 3.1, rate: 0.42, noise: 15, price: 1500 },
+  pistol: { name: 'Pistolet', melee: false, dmg: 34, range: 62, rate: 0.30, noise: 42, price: 6000 },
+  rifle:  { name: 'Fusil',    melee: false, dmg: 24, range: 95, rate: 0.10, noise: 58, price: 18000 },
+};
+export const WEAPON_ORDER = ['fist', 'bat', 'pistol', 'rifle'];
+// Voitures achetables chez le concessionnaire (style + couleur)
+export const CARS_FOR_SALE = [
+  { id: 'sedan', name: 'Berline Palma', style: 'sedan', color: 0x3a6ea5, price: 4000 },
+  { id: 'suv', name: '4x4 Dune', style: 'suv', color: 0x2f3b2f, price: 9000 },
+  { id: 'van', name: 'Fourgon Rapido', style: 'van', color: 0xf0f0f0, price: 7000 },
+  { id: 'gt', name: 'GT Néon', style: 'sports', color: 0xffd23f, price: 24000 },
+];
+export const OUTFITS = [
+  { id: 'pink', name: 'Rose néon', color: 0xff3d9a, price: 0 },
+  { id: 'cyan', name: 'Cyan', color: 0x29e7e0, price: 500 },
+  { id: 'gold', name: 'Doré', color: 0xffd23f, price: 1500 },
+  { id: 'noir', name: 'Noir', color: 0x2a2a34, price: 1000 },
+  { id: 'blanc', name: 'Blanc', color: 0xf2f2f2, price: 800 },
+];
+
 function load() {
-  const save = { money: 0, heists: 0, upgrades: { engine: 0, armor: 0, stealth: 0 } };
+  const save = {
+    money: 0, heists: 0, upgrades: { engine: 0, armor: 0, stealth: 0 },
+    weapons: { bat: false, pistol: false, rifle: false }, cars: ['gt'], car: 'gt', outfits: ['pink'], outfit: 'pink',
+  };
   try {
     const data = JSON.parse(localStorage.getItem(KEY)) ?? {};
-    return { ...save, ...data, upgrades: { ...save.upgrades, ...data.upgrades } };
+    return { ...save, ...data, upgrades: { ...save.upgrades, ...data.upgrades }, weapons: { ...save.weapons, ...data.weapons } };
   } catch { return save; }
 }
 
@@ -24,10 +50,34 @@ export class GameState {
     this.noise = 0; this.maxNoise = 0; this.hp = 100; this.stars = 0;
     this.time = 0; this.heistStart = 0; this.damage = 0; this.hasLoot = false;
     this.target = null; this.burned = new Set(); this.waypoint = null;
+    this.weapon = 'fist'; this.fireCd = 0;
     // Chaque partie : des commerces libres, et un contrat bonus tiré au sort pour la moitié d'entre eux
     this.sites = SITES.map(s => ({ ...s, looted: false, contract: Math.random() < 0.5 ? CONTRACTS[Math.floor(Math.random() * CONTRACTS.length)] : null }));
   }
   site(id) { return this.sites.find(s => s.id === id); }
+  // Armes possédées (poings toujours)
+  ownedWeapons() { return WEAPON_ORDER.filter(id => id === 'fist' || this.save.weapons[id]); }
+  owns(id) { return id === 'fist' || !!this.save.weapons[id]; }
+  selectWeapon(id) { if (this.owns(id)) this.weapon = id; }
+  cycleWeapon(dir = 1) {
+    const list = this.ownedWeapons(), i = list.indexOf(this.weapon);
+    this.weapon = list[(i + dir + list.length) % list.length];
+  }
+  buyWeapon(id) {
+    const w = WEAPONS[id];
+    if (!w || this.save.weapons[id] || this.save.money < w.price) return false;
+    this.save.money -= w.price; this.save.weapons[id] = true; this.persist(); return true;
+  }
+  buyCar(car) {
+    if (this.save.cars.includes(car.id)) { this.save.car = car.id; this.persist(); return 'equip'; }
+    if (this.save.money < car.price) return false;
+    this.save.money -= car.price; this.save.cars.push(car.id); this.save.car = car.id; this.persist(); return true;
+  }
+  buyOutfit(o) {
+    if (this.save.outfits.includes(o.id)) { this.save.outfit = o.id; this.persist(); return 'equip'; }
+    if (this.save.money < o.price) return false;
+    this.save.money -= o.price; this.save.outfits.push(o.id); this.save.outfit = o.id; this.persist(); return true;
+  }
   persist() { try { localStorage.setItem(KEY, JSON.stringify(this.save)); } catch { /* stockage indisponible */ } }
   addNoise(v) {
     const factor = v > 0 ? 1 - this.save.upgrades.stealth * 0.1 : 1;
