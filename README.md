@@ -15,9 +15,9 @@ Puis ouvrir http://localhost:8000.
 | ZQSD / flèches | Bouger, conduire |
 | Maj | Courir (fait du bruit) |
 | E | Forcer le coffre, ordre au partenaire |
-| F | Monter en voiture, descendre |
+| F | Monter dans la voiture la plus proche (volée), descendre |
 | H | Klaxon |
-| Espace | Crochetage, drift, coup de portière |
+| Espace | À pied : coup de poing · près d'un coffre : crochetage · en voiture : drift / coup de portière |
 | M / Tab | Carte de la ville et contrats |
 | Échap | Pause |
 
@@ -26,6 +26,8 @@ La manette est prise en charge.
 ## Contenu
 
 Une ville ouverte d'environ 1 km avec quatre quartiers (centre-ville, plage, zone industrielle, marina), quatre braquages libres (contrats bonus tirés au sort : silencieux, éclair, sans casse), cinq planques et deux extractions de secours (hélicoptère et bateau, 25 % de commission). Une planque est grillée si la police te suit jusque-là.
+
+On peut voler n'importe quelle voiture (circulation ou garée) avec F, et frapper les passants à pied avec Espace. La voiture monte jusqu'à ~180 km/h au compteur (moteur à fond). Mini-carte orientée façon GPS : l'avant du joueur est toujours vers le haut.
 
 Trois météos, circulation et piétons qui se renouvellent autour du joueur, police qui suit les routes, boutique d'améliorations (sauvegardée en localStorage) et audio entièrement généré avec la Web Audio API.
 
