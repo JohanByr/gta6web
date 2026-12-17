@@ -13,6 +13,7 @@ Puis ouvrir http://localhost:8000.
 | Touche | Action |
 |---|---|
 | ZQSD / flèches | Bouger, conduire |
+| Souris (glisser) / stick droit | Tourner la caméra |
 | Maj | Courir (fait du bruit) |
 | E | Forcer le coffre, ordre au partenaire |
 | F | Monter dans la voiture la plus proche (volée), descendre |
