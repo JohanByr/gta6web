@@ -1,14 +1,16 @@
 import * as THREE from 'three';
+import { Car, CAR_STYLES } from './entities.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 export const ROAD_HALF = 10;
 
 const WEATHERS = {
-  sunset: { sky: 0xf5a6a0, top: 0x4b3a8f, ground: 0xaaaaa6, paving: 0xe9e3d8, road: 0x8a8c96, sea: 0x1f8fa6, sun: 0xffd2a8, power: 2.4, ambient: 0.8, glow: 0.3, windows: 0.15, rough: 0.9, bloom: 0.28, sunDir: [0.5, 0.13, -0.85] },
-  night:  { sky: 0x1a1740, top: 0x03041a, ground: 0x3a3d4c, paving: 0x6d7088, road: 0x62667a, sea: 0x0d2244, sun: 0x8fa0ff, power: 0.5, ambient: 0.5, glow: 1.8, windows: 1.1, rough: 0.6, bloom: 0.85, sunDir: [-0.4, 0.2, -0.9] },
-  rain:   { sky: 0x7d8a9e, top: 0x3d4759, ground: 0x55585f, paving: 0x8d9099, road: 0x50545f, sea: 0x2a5066, sun: 0xc4d0e4, power: 0.9, ambient: 0.9, glow: 1, windows: 0.7, rough: 0.4, bloom: 0.5, sunDir: [0, 0.3, -1] },
+  sunset: { sky: 0xff8fb4, top: 0x35266f, ground: 0xb9a9b0, paving: 0xf0e2dc, road: 0x8e8a9c, sea: 0x18a3b8, sun: 0xffb27a, power: 2.7, ambient: 0.85, glow: 0.35, windows: 0.2, rough: 0.9, bloom: 0.32, sunDir: [0.45, 0.12, -0.88], sunPos: [-46, 30, 26], disc: [0xffd35a, 0xff3f8e, 1] },
+  night:  { sky: 0x2a1759, top: 0x03041a, ground: 0x3a3d4c, paving: 0x6d7088, road: 0x62667a, sea: 0x0d2244, sun: 0x8fa0ff, power: 0.5, ambient: 0.5, glow: 1.8, windows: 1.1, rough: 0.6, bloom: 0.85, sunDir: [-0.4, 0.2, -0.9], sunPos: [-30, 45, 20], disc: [0xe4eaff, 0x8a6bff, 0.9] },
+  rain:   { sky: 0x8a8fb0, top: 0x3d4759, ground: 0x55585f, paving: 0x8d9099, road: 0x50545f, sea: 0x2a5066, sun: 0xc4d0e4, power: 0.9, ambient: 0.9, glow: 1, windows: 0.7, rough: 0.4, bloom: 0.5, sunDir: [0, 0.3, -1], sunPos: [-30, 45, 20], disc: [0xffffff, 0xffffff, 0] },
 };
-const FACADES = ['#e8ded0', '#c9856b', '#9fb8c4', '#d9c3a0', '#8d8f99', '#b7d0c2'];
+const FACADES = ['#f6d3df', '#bfe9e4', '#f7e0bd', '#d9d2f3', '#f2efe6', '#8fd3d6', '#c9856b'];
+const SIGNS = ['PALM CAFÉ', 'MOTEL SUNSET', 'TACOS', 'ARCADE', 'DISCO', 'PIZZA', 'SURF SHOP', 'BAR 24H', 'SPA', 'LAUNDRY', 'GELATO', 'VINYL'];
 const NEONS = [0xff3d9a, 0x29e7e0, 0xffd23f];
 
 // Générateur pseudo-aléatoire : un quartier garde la même disposition d'une partie à l'autre
@@ -67,6 +69,15 @@ const grain = repeat => {
   return t;
 };
 
+// Enseigne néon : texte lumineux sur fond sombre (sert aussi de carte d'émission)
+const signTexture = (text, color) => texture(c => {
+  const hex = '#' + color.toString(16).padStart(6, '0');
+  c.fillStyle = '#120d26'; c.fillRect(0, 0, 256, 256);
+  c.strokeStyle = hex; c.lineWidth = 8; c.shadowColor = hex; c.shadowBlur = 16; c.strokeRect(12, 80, 232, 96);
+  c.fillStyle = '#fff'; c.font = 'bold 34px "Trebuchet MS", sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
+  c.fillText(text, 128, 130, 210);
+});
+
 // Dallage urbain : joints tous les 4 m, légères variations de teinte
 const paving = () => texture(c => {
   c.fillStyle = '#c9c3b8'; c.fillRect(0, 0, 256, 256);
@@ -92,18 +103,18 @@ const frondTexture = () => texture(c => {
 export class World {
   constructor(scene) {
     this.scene = scene; this.root = new THREE.Group(); scene.add(this.root);
-    this.colliders = []; this.rain = null;
+    this.colliders = []; this.rain = null; this.pending = [];
   }
 
   clear() {
     this.root.traverse(o => {
       o.geometry?.dispose();
       for (const m of [o.material].flat()) {
-        if (m?.map && !this.styles?.some(style => style.color === m.map)) m.map.dispose();
-        m?.dispose();
+        if (m?.map && !m.userData.shared && !this.styles?.some(style => style.color === m.map)) m.map.dispose();
+        if (!m?.userData.shared) m?.dispose();
       }
     });
-    this.root.clear(); this.cache = new Map(); this.palms = []; this.colliders = []; this.rain = null;
+    this.root.clear(); this.cache = new Map(); this.signs = new Map(); this.pending = []; this.palms = []; this.sidewalks = []; this.colliders = []; this.rain = null;
   }
 
   // Les matériaux simples (sans texture) sont partagés entre objets de même couleur
@@ -117,22 +128,52 @@ export class World {
     return material;
   }
 
+  // Les objets statiques sont regroupés par matériau dans flush() : des milliers de boîtes = quelques dizaines d'appels de rendu.
+  // live: true garde l'objet séparé (il bouge ou se cache pendant la partie).
   mesh(geometry, color, x, y, z, extra = {}) {
-    const m = new THREE.Mesh(geometry, this.material(color, extra));
+    const { live, ...props } = extra;
+    const m = new THREE.Mesh(geometry, this.material(color, props));
     m.position.set(x, y, z); m.castShadow = m.receiveShadow = true;
-    this.root.add(m);
+    if (live) this.root.add(m); else this.pending.push(m);
     return m;
+  }
+
+  flush() {
+    const groups = new Map();
+    for (const m of this.pending) {
+      if (!groups.has(m.material)) groups.set(m.material, []);
+      groups.get(m.material).push(m);
+    }
+    for (const [material, meshes] of groups) {
+      if (meshes.length === 1) { this.root.add(meshes[0]); continue; }
+      const geometries = meshes.map(m => {
+        m.updateMatrix();
+        const g = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone();
+        g.applyMatrix4(m.matrix); m.geometry.dispose();
+        return g;
+      });
+      const merged = new THREE.Mesh(mergeGeometries(geometries), material);
+      merged.castShadow = merged.receiveShadow = true;
+      this.root.add(merged);
+    }
+    this.pending = [];
   }
   box(w, h, d, color, x, y, z, extra) { return this.mesh(new THREE.BoxGeometry(w, h, d), color, x, y, z, extra); }
 
   tier(w, h, d, x, y, z, style, glow) {
     const geometry = new THREE.BoxGeometry(w, h, d), uv = geometry.attributes.uv;
     for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * (i < 8 ? d : w) / 8, uv.getY(i) * h / 8);
-    const side = new THREE.MeshStandardMaterial({ map: style.color, emissiveMap: style.light, emissive: 0xffffff, emissiveIntensity: glow, roughness: 0.75 });
-    const roof = this.material(0x55545c, { roughness: 0.9 });
-    const m = new THREE.Mesh(geometry, [side, side, roof, roof, side, side]);
-    m.position.set(x, y + h / 2, z); m.castShadow = m.receiveShadow = true;
-    this.root.add(m);
+    const key = 'side' + style.color.uuid + glow;
+    if (!this.cache.has(key)) this.cache.set(key, new THREE.MeshStandardMaterial({ map: style.color, emissiveMap: style.light, emissive: 0xffffff, emissiveIntensity: glow, roughness: 0.75 }));
+    const parts = [[[0, 1, 4, 5], this.cache.get(key)], [[2, 3], this.material(0x55545c, { roughness: 0.9 })]];
+    for (const [faces, material] of parts) {
+      const g = geometry.clone(), index = [];
+      for (const i of faces) for (let k = geometry.groups[i].start; k < geometry.groups[i].start + geometry.groups[i].count; k++) index.push(geometry.index.array[k]);
+      g.setIndex(index); g.clearGroups();
+      const m = new THREE.Mesh(g, material);
+      m.position.set(x, y + h / 2, z); m.castShadow = m.receiveShadow = true;
+      this.pending.push(m);
+    }
   }
 
   building(w, h, d, x, z, style, glow, rand) {
@@ -147,8 +188,8 @@ export class World {
     this.box(w + 0.5, 0.5, d + 0.5, 0xe9e4da, x, h + 0.1, z); // corniche
     this.box(2.2, 1.2, 2.2, 0x8b8e96, x + w * 0.2, top + 0.9, z - d * 0.2); // climatisation
     // Rez-de-chaussée : vitrine éclairée et auvents colorés
-    this.mesh(new THREE.BoxGeometry(w + 0.15, 3.4, d + 0.15), 0x1c2b3d, x, 1.7, z,
-      { metalness: 0.7, roughness: 0.15, emissive: 0xffb870, emissiveIntensity: glow * 0.3 });
+    this.mesh(new THREE.BoxGeometry(w + 0.15, 3.4, d + 0.15), 0x4a6d8c, x, 1.7, z,
+      { metalness: 0.25, roughness: 0.35, emissive: 0xffc27a, emissiveIntensity: 0.35 + glow * 0.45 });
     const awning = [0xff4d8d, 0x29c7c0, 0xf2c14e, 0xf5f1e8][Math.floor(rand() * 4)];
     for (const side of [-1, 1]) {
       this.box(w + 0.3, 0.16, 1.2, awning, x, 3.55, z + side * (d / 2 + 0.55)).rotation.x = side * -0.12;
@@ -165,14 +206,21 @@ export class World {
     this.sky = new THREE.Mesh(new THREE.SphereGeometry(450, 24, 16), new THREE.ShaderMaterial({
       side: THREE.BackSide, depthWrite: false, fog: false,
       uniforms: { top: { value: new THREE.Color(w.top) }, horizon: { value: new THREE.Color(w.sky) },
-        sunDir: { value: new THREE.Vector3(...w.sunDir).normalize() }, sunColor: { value: new THREE.Color(w.sun) } },
+        sunDir: { value: new THREE.Vector3(...w.sunDir).normalize() }, sunColor: { value: new THREE.Color(w.sun) },
+        discTop: { value: new THREE.Color(w.disc[0]) }, discBottom: { value: new THREE.Color(w.disc[1]) }, discAmount: { value: w.disc[2] } },
       vertexShader: 'varying vec3 p; void main() { p = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-      fragmentShader: `uniform vec3 top, horizon, sunDir, sunColor; varying vec3 p;
+      fragmentShader: `uniform vec3 top, horizon, sunDir, sunColor, discTop, discBottom; uniform float discAmount; varying vec3 p;
         void main() {
           vec3 d = normalize(p);
           vec3 c = mix(horizon, top, pow(clamp(d.y, 0.0, 1.0), 0.5));
           float s = max(dot(d, sunDir), 0.0);
-          c += sunColor * (pow(s, 90.0) * 1.2 + pow(s, 7.0) * 0.3);
+          c += sunColor * pow(s, 7.0) * 0.3;
+          // Soleil rétro : disque dégradé dont le bas est découpé en bandes
+          float ang = acos(clamp(dot(d, sunDir), -1.0, 1.0));
+          float below = clamp((sunDir.y - d.y) / 0.09, 0.0, 1.0);
+          float stripes = step(below * 0.55, fract(d.y * 95.0));
+          float disc = (1.0 - smoothstep(0.085, 0.092, ang)) * mix(1.0, stripes, step(0.001, below));
+          c = mix(c, mix(discTop, discBottom, clamp(below + (sunDir.y - d.y) * 3.0, 0.0, 1.0)), disc * discAmount * step(0.0, sunDir.z * d.z));
           gl_FragColor = vec4(c, 1.0);
         }`,
     }));
@@ -181,13 +229,14 @@ export class World {
     const hemi = new THREE.HemisphereLight(w.sky, w.ground, w.ambient);
     this.sun = new THREE.DirectionalLight(w.sun, w.power);
     this.sun.castShadow = true;
-    this.sun.shadow.mapSize.set(1024, 1024);
+    this.sun.shadow.mapSize.set(2048, 2048);
+    this.sunOffset = new THREE.Vector3(...w.sunPos);
     Object.assign(this.sun.shadow.camera, { left: -60, right: 60, top: 60, bottom: -60, far: 200 });
     this.root.add(hemi, this.sun, this.sun.target);
 
     this.styles ??= FACADES.map(facade);
-    this.box(340, 1, 640, w.paving, 0, -0.55, -200, { map: Object.assign(paving(), { repeat: new THREE.Vector2(42, 80) }), roughness: 0.85 });
-    this.box(200, 1, 640, w.sea, 270, -0.8, -200, { roughness: 0.2, metalness: 0.3 });
+    this.box(620, 1, 1400, w.paving, -140, -0.55, -200, { map: Object.assign(paving(), { repeat: new THREE.Vector2(78, 175) }), roughness: 0.85 });
+    this.box(630, 1, 1400, w.sea, 485, -0.8, -200, { roughness: 0.2, metalness: 0.3 });
 
     const path = [map.car, ...map.route.slice(1)];
     const segments = path.slice(1).map((b, i) => [path[i], b]);
@@ -197,6 +246,10 @@ export class World {
       this.box(ROAD_HALF * 2, 0.1, length + ROAD_HALF * 2, w.road, (ax + bx) / 2, y, (az + bz) / 2,
         { roughness: w.rough, metalness: 0.08, map: grain([3, length / 7]) }).rotation.y = angle;
       const nx = Math.cos(angle), nz = -Math.sin(angle);
+      for (const side of [-1, 1]) {
+        const off = side * (ROAD_HALF + 1.5);
+        this.sidewalks.push({ a: [ax + nx * off, az + nz * off], b: [bx + nx * off, bz + nz * off] });
+      }
       for (const side of [-1, 1]) {
         const off = side * (ROAD_HALF + 1.5);
         this.box(3, 0.06, length, 0xb9b5ad, (ax + bx) / 2 + nx * off, 0.01 + y, (az + bz) / 2 + nz * off).rotation.y = angle;
@@ -230,26 +283,66 @@ export class World {
           continue;
         }
         this.building(bw, h, bd, px, pz, style, w.windows, rand);
-        if (rand() < 0.3) { // enseigne néon
-          const neon = NEONS[Math.floor(rand() * NEONS.length)];
-          this.box(bw + 0.2, 0.5, bd + 0.2, neon, px, 3.6, pz, { emissive: neon, emissiveIntensity: w.glow });
-        }
+        const neon = NEONS[Math.floor(rand() * NEONS.length)];
+        if (rand() < 0.45) this.box(bw + 0.2, 0.35, bd + 0.2, neon, px, h - 0.5, pz, { emissive: neon, emissiveIntensity: w.glow + 0.4 });
+        if (rand() < 0.75) this.sign(px, pz, bw, bd, SIGNS[Math.floor(rand() * SIGNS.length)], neon, segments, w.glow);
         this.colliders.push({ minX: px - bw / 2, maxX: px + bw / 2, minZ: pz - bd / 2, maxZ: pz + bd / 2 });
       }
     }
 
+    segments.forEach(([a, b], i) => {
+      const dx = b[0] - a[0], dz = b[1] - a[1], length = Math.hypot(dx, dz), angle = Math.atan2(dx, dz);
+      const nx = Math.cos(angle), nz = -Math.sin(angle);
+      for (let d = 10; d < length - 10; d += 20) for (const side of [-1, 1]) {
+        const px = a[0] + dx * d / length + nx * side * (ROAD_HALF + 2.8), pz = a[1] + dz * d / length + nz * side * (ROAD_HALF + 2.8);
+        if (distToSegment(px, pz, map.vault, map.car) > 6 && free(px, pz, 2.5)) this.palm(px, pz, rand);
+      }
+      // Voitures garées le long du trottoir
+      for (let d = 26; d < length - 14; d += 36 + rand() * 30) {
+        const side = rand() < 0.5 ? -1 : 1, cx = a[0] + dx * d / length + nx * side * (ROAD_HALF - 1.9), cz = a[1] + dz * d / length + nz * side * (ROAD_HALF - 1.9);
+        if (Math.hypot(cx - map.car[0], cz - map.car[1]) < 30 || Math.hypot(cx - map.safehouse[0], cz - map.safehouse[1]) < 30) continue;
+        const parked = new Car(this.scene, [0xff9fc8, 0x66d9d0, 0xffd166, 0xb69cff, 0xf4f4f6, 0x4f8cff, 0x2b2b3a][Math.floor(rand() * 7)], CAR_STYLES[Math.floor(rand() * 4)]);
+        this.scene.remove(parked.group); this.root.add(parked.group);
+        parked.group.position.set(cx, 0, cz); parked.group.rotation.y = angle + (side > 0 ? 0 : Math.PI) + (rand() - 0.5) * 0.08;
+        const ex = 1.1 + 1.25 * Math.abs(Math.sin(angle)), ez = 1.1 + 1.25 * Math.abs(Math.cos(angle));
+        this.colliders.push({ minX: cx - ex, maxX: cx + ex, minZ: cz - ez, maxZ: cz + ez });
+      }
+    });
     this.buildPalms(rand);
     this.makeRoom(room);
-    this.vault = this.box(3, 3, 2, 0x8d93a8, vx, 1.8, vz, { metalness: 0.8, roughness: 0.3 });
+    this.vault = this.box(3, 3, 2, 0x8d93a8, vx, 1.8, vz, { metalness: 0.8, roughness: 0.3, live: true });
     this.colliders.push({ minX: vx - 1.5, maxX: vx + 1.5, minZ: vz - 1, maxZ: vz + 1 });
-    this.loot = this.mesh(new THREE.OctahedronGeometry(0.7), 0xffd23f, vx, 4.4, vz, { emissive: 0xffd23f, emissiveIntensity: 0.8 });
+    this.loot = this.mesh(new THREE.OctahedronGeometry(0.7), 0xffd23f, vx, 4.4, vz, { emissive: 0xffd23f, emissiveIntensity: 0.8, live: true });
 
     const [sx, sz] = map.safehouse;
     this.safe = this.mesh(new THREE.CylinderGeometry(8, 8, 5, 24, 1, true), 0x3ee68a, sx, 2.5, sz,
-      { emissive: 0x3ee68a, transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthWrite: false });
+      { emissive: 0x3ee68a, transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthWrite: false, live: true });
     this.safe.castShadow = false;
 
+    this.flush();
     if (weather === 'rain') this.makeRain();
+  }
+
+  // Enseigne posée sur la façade tournée vers la route la plus proche
+  sign(x, z, bw, bd, text, color, segments, glow) {
+    let best = null;
+    for (const [[ax, az], [bx, bz]] of segments) {
+      const dx = bx - ax, dz = bz - az, t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)));
+      const px = ax + dx * t - x, pz = az + dz * t - z, d = Math.hypot(px, pz);
+      if (!best || d < best.d) best = { d, px, pz };
+    }
+    const sx = Math.abs(best.px) > Math.abs(best.pz) ? Math.sign(best.px) : 0;
+    const sz = sx ? 0 : Math.sign(best.pz) || 1;
+    const key = text + color, width = Math.min(sx ? bd : bw, 7) - 0.8;
+    if (!this.signs.has(key)) {
+      const tex = signTexture(text, color);
+      this.signs.set(key, new THREE.MeshStandardMaterial({ map: tex, emissiveMap: tex, emissive: 0xffffff, emissiveIntensity: 0.7 + glow, roughness: 0.6 }));
+    }
+    const plane = new THREE.Mesh(new THREE.PlaneGeometry(width, 1.5), this.signs.get(key));
+    plane.userData.shared = true;
+    plane.position.set(x + sx * (bw / 2 + 0.12), 4.9, z + sz * (bd / 2 + 0.12));
+    plane.rotation.y = Math.atan2(sx, sz);
+    this.pending.push(plane);
   }
 
   solid(w, h, d, color, x, z, extra) {
@@ -338,7 +431,7 @@ export class World {
   update(dt, time, focus) {
     if (!this.sun) return;
     this.sky.position.copy(focus);
-    this.sun.position.set(focus.x - 30, 45, focus.z + 20);
+    this.sun.position.copy(focus).add(this.sunOffset);
     this.sun.target.position.copy(focus);
     this.loot.rotation.y = time * 2;
     this.safe.scale.setScalar(1 + Math.sin(time * 3) * 0.05);

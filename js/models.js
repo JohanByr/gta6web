@@ -4,7 +4,7 @@ import { clone } from 'three/addons/utils/SkeletonUtils.js';
 
 // Modèles animés (voir CREDITS.md). Pour en changer, remplace le fichier ou l'entrée ici :
 // le rig doit contenir des animations nommées idle, walk et run (insensible à la casse).
-const SOURCES = { mannequin: 'assets/models/Xbot.glb', soldier: 'assets/models/Soldier.glb' };
+const SOURCES = { mannequin: 'assets/models/Xbot.glb', mannequinLite: 'assets/models/Xbot_lite.glb', soldier: 'assets/models/Soldier.glb' };
 const HEIGHT = 2.1; // taille à l'écran, un peu exagérée pour rester lisible en vue de dessus
 const loaded = {};
 

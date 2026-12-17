@@ -8,9 +8,10 @@ import { UI } from './ui.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { loadModels } from './models.js';
-import { PlayerController, PartnerAI, PlayerCar, TrafficCar, PoliceCar, Guard, Effects, bumpCars } from './entities.js';
+import { PlayerController, PartnerAI, PlayerCar, TrafficCar, PoliceCar, Guard, Pedestrian, Effects, bumpCars } from './entities.js';
 
 const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('game'), antialias: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
@@ -25,7 +26,30 @@ const camera = new THREE.PerspectiveCamera(55, 1, 0.5, 600);
 // Rendu en flottant 16 bits avec anticrénelage, puis halo lumineux sur les néons et les fenêtres
 const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 }));
 const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.3, 0.6, 0.9);
-composer.addPass(new RenderPass(scene, camera)); composer.addPass(bloom); composer.addPass(new OutputPass());
+// Étalonnage : ombres violettes, lumières roses, vignettage, grain et flou radial à haute vitesse
+const grade = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, time: { value: 0 }, blur: { value: 0 }, vignette: { value: 0.4 }, strength: { value: 1 } },
+  vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+  fragmentShader: `uniform sampler2D tDiffuse; uniform float time, blur, vignette, strength; varying vec2 vUv;
+    float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+    void main() {
+      vec2 c = vUv - 0.5; float r = length(c);
+      vec3 col = texture2D(tDiffuse, vUv).rgb;
+      if (blur > 0.001) {
+        vec3 acc = col;
+        for (int i = 1; i < 7; i++) acc += texture2D(tDiffuse, vUv - c * blur * float(i) * 0.012 * smoothstep(0.1, 0.6, r) * 6.0).rgb;
+        col = acc / 7.0;
+      }
+      float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      col = mix(col, col * vec3(0.86, 0.9, 1.14), (1.0 - smoothstep(0.0, 0.6, l)) * strength);
+      col = mix(col, col * vec3(1.12, 1.0, 0.92), smoothstep(0.4, 1.3, l) * strength);
+      col = mix(vec3(l), col, 1.0 + 0.2 * strength);
+      col *= 1.0 - vignette * smoothstep(0.3, 0.95, r * 1.4);
+      col += (hash(vUv * vec2(1920.0, 1080.0) + time) - 0.5) * 0.022;
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+});
+composer.addPass(new RenderPass(scene, camera)); composer.addPass(bloom); composer.addPass(grade); composer.addPass(new OutputPass());
 const resize = () => {
   renderer.setSize(innerWidth, innerHeight, false);
   composer.setPixelRatio(renderer.getPixelRatio()); composer.setSize(innerWidth, innerHeight);
@@ -42,7 +66,8 @@ const ui = new UI(state, {
   radio: () => { document.getElementById('radio').textContent = audio.toggleRadio() ? 'Couper la radio' : 'Radio Palm Wave'; },
 });
 
-let player, partner, car, traffic = [], police = [], guards = [];
+let player, partner, car, traffic = [], police = [], guards = [], pedestrians = [];
+let camYaw = Math.PI, fov = 58;
 let alarm = null, grab = 0; // secondes avant la police, temps de contact
 let paused = false, driving = false, shake = 0, cooldown = 0, crewTime = 0, time = 0;
 const hint = text => { document.getElementById('keys').textContent = text; };
@@ -50,22 +75,28 @@ const playing = () => state.phase === 'heist' || state.phase === 'getaway';
 
 function start() {
   audio.init(); state.reset(); state.phase = 'heist';
-  [player, partner, car, ...traffic, ...police, ...guards].forEach(e => e?.remove());
+  [player, partner, car, ...traffic, ...police, ...guards, ...pedestrians].forEach(e => e?.remove());
   effects.clear(); ui.stopPick();
   const map = state.map;
   world.load(map, state.weather);
   bloom.strength = world.params.bloom;
+  grade.uniforms.vignette.value = state.weather === 'night' ? 0.55 : 0.4;
   player = new PlayerController(scene); partner = new PartnerAI(scene); car = new PlayerCar(scene);
   player.position.set(map.car[0] - 4, 0, map.car[1]);
   partner.position.set(map.car[0] - 6, 0, map.car[1] + 2);
   car.position.set(map.car[0], 0, map.car[1]);
   const path = [map.car, ...map.route.slice(1)];
   car.group.rotation.y = Math.atan2(path[1][0] - path[0][0], path[1][1] - path[0][1]);
-  traffic = Array.from({ length: 10 }, (_, i) => {
+  traffic = Array.from({ length: 16 }, (_, i) => {
     const t = new TrafficCar(scene, path, i);
     const a = path[t.target - 1], b = path[t.target], k = 0.3 + Math.random() * 0.65;
     t.position.set(a[0] + (b[0] - a[0]) * k + t.lane, 0, a[1] + (b[1] - a[1]) * k);
     return t;
+  });
+  pedestrians = Array.from({ length: 12 }, (_, i) => {
+    const s = world.sidewalks[i % world.sidewalks.length], t0 = Math.random() * 0.6, t1 = t0 + 0.2 + Math.random() * 0.2;
+    const at = t => [s.a[0] + (s.b[0] - s.a[0]) * t, s.a[1] + (s.b[1] - s.a[1]) * t];
+    return new Pedestrian(scene, at(t0), at(t1), i);
   });
   const [vx, vz] = map.vault;
   guards = [ // un garde de plus à chaque quartier
@@ -74,7 +105,7 @@ function start() {
     [[vx + 15, vz], [vx + 15, vz + 16]],
   ].slice(0, 1 + MAPS.indexOf(map)).map(([a, b]) => new Guard(scene, a, b));
   police = []; alarm = null; grab = 0; paused = false; driving = false; shake = cooldown = crewTime = 0;
-  camera.position.set(map.car[0], 22, map.car[1] + 18);
+  camYaw = Math.PI; camera.position.set(map.car[0], 8, map.car[1] + 11);
   ui.show(null);
 }
 
@@ -141,7 +172,8 @@ function updateDriving(dt) {
   const force = car.update(dt, input.axis, drifting, state.save.upgrades.engine, world.colliders);
   if (force > 6 && !cooldown) impact(car.position, force * 0.4);
   if (drifting && Math.abs(car.speed) > 10 && input.axis.x) effects.skid(car);
-  if (input.pressed('horn')) { audio.horn(); traffic.forEach(t => t.honked(car.position)); }
+  if (input.pressed('horn')) { audio.horn(); traffic.forEach(t => t.honked(car.position)); pedestrians.forEach(p => p.scare(car.position)); }
+  if (Math.abs(car.speed) > 14) pedestrians.forEach(p => { if (p.position.distanceTo(car.position) < 7) p.scare(car.position); });
   if (input.pressed('drift')) {
     police.filter(p => p.position.distanceTo(car.position) < 7).forEach(p => { p.ram(car.position); effects.sparks(p.position); audio.crash(); shake = 0.6; });
   }
@@ -167,6 +199,11 @@ function update(dt) {
   if (!playing()) return;
   partner.update(dt, player, state.map, world.colliders, world.room);
   traffic.forEach(t => t.update(dt));
+  const eye = driving ? car.position : player.position;
+  for (const p of pedestrians) { // inutile d'animer ce qui est hors de vue
+    p.group.visible = p.position.distanceTo(eye) < 80;
+    if (p.group.visible) p.update(dt, world.colliders);
+  }
 
   if (alarm === null && (state.noise >= 100 || state.phase === 'getaway')) alarm = 2;
   if (alarm > 0) {
@@ -193,7 +230,7 @@ function update(dt) {
   audio.setSiren(nearest);
 }
 
-const clock = new THREE.Clock(), goal = new THREE.Vector3();
+const clock = new THREE.Clock(), goal = new THREE.Vector3(), look = new THREE.Vector3(0, 0, -10), lookGoal = new THREE.Vector3();
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.05);
   input.update();
@@ -208,9 +245,21 @@ renderer.setAnimationLoop(() => {
   const focus = driving ? car.position : player.position;
   if (active) {
     effects.update(dt); world.update(dt, time, focus); ui.updatePick(dt);
-    goal.set(focus.x, driving ? 28 : 22, focus.z + (driving ? 22 : 18));
-    camera.position.lerp(goal, 1 - Math.exp(-6 * dt));
-    camera.lookAt(camera.position.x, 0, camera.position.z - (driving ? 28 : 20));
+    // En voiture : caméra qui suit le cap avec un peu de retard. À pied : derrière le personnage, orientée vers le nord (-z).
+    const wantYaw = driving ? car.group.rotation.y : Math.PI;
+    camYaw += Math.atan2(Math.sin(wantYaw - camYaw), Math.cos(wantYaw - camYaw)) * (1 - Math.exp(-(driving ? 3.2 : 4) * dt));
+    const fwd = Math.abs(car.speed);
+    const back = driving ? 12.5 + fwd * 0.14 : 10.5, height = driving ? 5.6 + fwd * 0.03 : 7.4, ahead = driving ? 10 : 7;
+    goal.set(focus.x - Math.sin(camYaw) * back, height, focus.z - Math.cos(camYaw) * back);
+    camera.position.lerp(goal, 1 - Math.exp(-(driving ? 9 : 7) * dt));
+    look.lerp(lookGoal.set(focus.x + Math.sin(camYaw) * ahead, driving ? 1.2 : 1.5, focus.z + Math.cos(camYaw) * ahead), 1 - Math.exp(-10 * dt));
+    camera.lookAt(look);
+    const wantFov = driving ? 58 + Math.min(fwd, 36) * 0.5 : 56;
+    fov += (wantFov - fov) * (1 - Math.exp(-4 * dt));
+    if (Math.abs(camera.fov - fov) > 0.05) { camera.fov = fov; camera.updateProjectionMatrix(); }
+    grade.uniforms.blur.value += ((driving ? Math.max(0, fwd - 20) / 28 : 0) - grade.uniforms.blur.value) * (1 - Math.exp(-5 * dt));
+    document.getElementById('speedo').classList.toggle('hidden', !driving);
+    document.getElementById('kmh').textContent = Math.round(fwd * 4);
     shake = Math.max(0, shake - dt * 3);
     camera.position.x += (Math.random() - 0.5) * shake;
     ui.hud(partner.order);
@@ -220,6 +269,7 @@ renderer.setAnimationLoop(() => {
       safehouse: world.safe.position, police: police.map(p => p.position), guards: driving ? [] : guards.map(g => g.position),
     }, time);
   }
+  grade.uniforms.time.value = performance.now() % 1000;
   composer.render();
 });
 
@@ -232,6 +282,6 @@ loadModels().finally(() => { playButton.disabled = false; playButton.textContent
 if (location.hash === '#debug') {
   window.__dbg = { spawnPolice, state, input, world, scene, camera, renderer, start,
     get player() { return player; }, get car() { return car; }, get partner() { return partner; },
-    get guards() { return guards; }, get police() { return police; }, get traffic() { return traffic; },
+    get guards() { return guards; }, get pedestrians() { return pedestrians; }, get police() { return police; }, get traffic() { return traffic; },
     drive(on) { driving = on; player.group.visible = partner.group.visible = !on; if (on) state.phase = 'getaway'; } };
 }

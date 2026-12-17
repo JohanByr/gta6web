@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createRig, play } from './models.js';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -78,6 +79,36 @@ class Character extends Entity {
       this.rig.mixer.update(dt);
     }
     collide(this.position, 0.6, colliders);
+  }
+}
+
+const COATS = [0xff6fb5, 0x5ad1d1, 0xf5c65a, 0xb08cff, 0xf2f2f2, 0x7fb7ff, 0xff9a5a];
+
+// Piéton qui fait des allers-retours sur le trottoir et s'enfuit quand une voiture klaxonne
+export class Pedestrian extends Character {
+  constructor(scene, a, b, index) {
+    super(scene, COATS[index % COATS.length], 'mannequinLite', COATS[index % COATS.length]);
+    this.path = [a, b]; this.target = 1; this.panic = 0; this.from = new THREE.Vector3();
+    this.position.set(a[0], 0, a[1]);
+    if (this.rig) {
+      for (const action of Object.values(this.rig.actions)) action.timeScale = 0.75;
+      this.rig.object.traverse(o => { o.castShadow = false; });
+    }
+  }
+  scare(from) {
+    if (this.position.distanceTo(from) < 20) { this.panic = 2.5; this.from.copy(from); }
+  }
+  update(dt, colliders) {
+    this.panic = Math.max(0, this.panic - dt);
+    const [ax, az] = this.path[0], [bx, bz] = this.path[1];
+    let goal = this.path[this.target];
+    if (this.panic) { // fuit vers l'extrémité la plus éloignée de la voiture
+      const far = Math.hypot(ax - this.from.x, az - this.from.z) > Math.hypot(bx - this.from.x, bz - this.from.z) ? 0 : 1;
+      goal = this.path[far]; this.target = far;
+    }
+    const dx = goal[0] - this.position.x, dz = goal[1] - this.position.z, d = Math.hypot(dx, dz);
+    if (d < 0.6) { if (!this.panic) this.target = 1 - this.target; this.walk(0, 0, 3, dt, colliders); return; }
+    this.walk(dx / d, dz / d, this.panic ? 9 : 3, dt, colliders);
   }
 }
 
@@ -168,6 +199,24 @@ const GLASS = new THREE.MeshPhysicalMaterial({ color: 0x0b1322, metalness: 0.9, 
 const TIRE = new THREE.MeshStandardMaterial({ color: 0x101014, roughness: 0.9 });
 const RIM = new THREE.MeshStandardMaterial({ color: 0xcfd3dc, metalness: 1, roughness: 0.25 });
 const BLACK = new THREE.MeshStandardMaterial({ color: 0x0a0a0e, roughness: 0.8 });
+for (const m of [GLASS, TIRE, RIM, BLACK]) m.userData.shared = true; // ne pas libérer avec le décor
+
+// Regroupe les pièces d'une voiture par matériau : une carrosserie = 7 appels de rendu au lieu de 16
+function mergeParts(group) {
+  const byMaterial = new Map();
+  for (const child of [...group.children]) {
+    if (!child.isMesh) continue;
+    child.updateMatrix();
+    const geometry = child.geometry.index ? child.geometry.toNonIndexed() : child.geometry.clone();
+    geometry.applyMatrix4(child.matrix); child.geometry.dispose(); group.remove(child);
+    if (!byMaterial.has(child.material)) byMaterial.set(child.material, []);
+    byMaterial.get(child.material).push(geometry);
+  }
+  for (const [material, geometries] of byMaterial) {
+    const mesh = new THREE.Mesh(mergeGeometries(geometries), material);
+    mesh.castShadow = true; group.add(mesh);
+  }
+}
 
 function solid(group, geometry, material, x = 0, y = 0, z = 0) {
   const m = new THREE.Mesh(geometry, material);
@@ -175,32 +224,56 @@ function solid(group, geometry, material, x = 0, y = 0, z = 0) {
   return m;
 }
 
+// half : demi-longueur ; top : hauteur du capot ; cab : [arrière bas, haut, avant haut, avant bas] (x, y) de l'habitacle
+const STYLES = {
+  sedan:  { half: 2.15, top: 1.14, cab: [-1.35, 1.1, -0.85, 1.72, 0.45, 1.72, 1.05, 1.1], width: 1.55, wheel: 0.44 },
+  sports: { half: 2.15, top: 0.98, cab: [-1.05, 0.95, -0.45, 1.46, 0.35, 1.46, 1.0, 0.95], width: 1.6, wheel: 0.42, spoiler: true },
+  suv:    { half: 2.25, top: 1.36, cab: [-1.95, 1.3, -1.8, 2.05, 0.65, 2.05, 1.2, 1.3], width: 1.65, wheel: 0.52 },
+  van:    { half: 2.35, top: 1.4, cab: [-2.25, 1.35, -2.25, 2.4, 0.95, 2.4, 1.5, 1.35], width: 1.7, wheel: 0.5, panel: true },
+};
+export const CAR_STYLES = Object.keys(STYLES);
+
 export class Car extends Entity {
-  constructor(scene, color) {
+  constructor(scene, color, style = 'sedan') {
     super(scene);
+    const st = STYLES[style], h = st.half, k = h / 2.15;
     const paint = new THREE.MeshPhysicalMaterial({ color, metalness: 0.5, roughness: 0.3, clearcoat: 1, clearcoatRoughness: 0.1 });
 
     const body = new THREE.Shape();
-    body.moveTo(-2.15, 0.4); body.lineTo(-2.15, 0.95);
-    body.quadraticCurveTo(-2.15, 1.12, -1.85, 1.14); body.lineTo(1.25, 1.14);
-    body.quadraticCurveTo(2.0, 1.1, 2.15, 0.82); body.lineTo(2.15, 0.4); body.closePath();
-    solid(this.group, extrude(body, 1.55, 0.2), paint);
+    body.moveTo(-h, 0.4); body.lineTo(-h, st.top - 0.19);
+    body.quadraticCurveTo(-h, st.top - 0.02, -h + 0.3, st.top); body.lineTo(h - 0.9, st.top);
+    body.quadraticCurveTo(h - 0.15, st.top - 0.04, h, st.top - 0.32); body.lineTo(h, 0.4); body.closePath();
+    solid(this.group, extrude(body, st.width, 0.2), paint);
 
+    const [bx, by, btx, bty, ftx, fty, fx, fy] = st.cab;
     const cabin = new THREE.Shape();
-    cabin.moveTo(-1.35, 1.1); cabin.lineTo(-0.85, 1.72); cabin.lineTo(0.45, 1.72); cabin.lineTo(1.05, 1.1); cabin.closePath();
-    solid(this.group, extrude(cabin, 1.4, 0.08, 2), GLASS);
-    solid(this.group, new THREE.BoxGeometry(1.5, 0.1, 1.25), paint, 0, 1.82, -0.2); // toit
+    cabin.moveTo(bx, by); cabin.lineTo(btx, bty); cabin.lineTo(ftx, fty); cabin.lineTo(fx, fy); cabin.closePath();
+    const cabinWidth = st.width - 0.15;
+    solid(this.group, extrude(cabin, cabinWidth, 0.08, 2), st.panel ? paint : GLASS);
+    if (st.panel) { // fourgon : tôle pleine, vitres seulement à l'avant
+      const slope = Math.atan2(fty - fy, fx - ftx);
+      const glass = solid(this.group, new THREE.BoxGeometry(cabinWidth - 0.1, 0.75, 0.06), GLASS, 0, (fty + fy) / 2 + 0.05, (ftx + fx) / 2 + 0.02);
+      glass.rotation.x = -(Math.PI / 2 - slope) + 0.05;
+      for (const x of [-1, 1]) solid(this.group, new THREE.BoxGeometry(0.05, 0.6, 1.0), GLASS, x * (cabinWidth / 2 + 0.07), fty - 0.45, ftx - 0.3);
+    }
+    solid(this.group, new THREE.BoxGeometry(cabinWidth - 0.05, 0.1, ftx - btx + 0.2), paint, 0, Math.max(bty, fty) + 0.08, (btx + ftx) / 2); // toit
+    if (st.spoiler) {
+      solid(this.group, new THREE.BoxGeometry(1.5, 0.07, 0.4), paint, 0, st.top + 0.38, -h + 0.25);
+      for (const x of [-0.55, 0.55]) solid(this.group, new THREE.BoxGeometry(0.06, 0.3, 0.2), paint, x, st.top + 0.2, -h + 0.25);
+    }
 
-    solid(this.group, new THREE.BoxGeometry(1.9, 0.3, 4.2), BLACK, 0, 0.45, 0); // dessous
-    const tire = new THREE.CylinderGeometry(0.44, 0.44, 0.34, 20).rotateZ(Math.PI / 2);
-    const rim = new THREE.CylinderGeometry(0.27, 0.27, 0.36, 12).rotateZ(Math.PI / 2);
-    for (const x of [-0.98, 0.98]) for (const z of [-1.35, 1.4]) {
-      solid(this.group, tire, TIRE, x, 0.44, z); solid(this.group, rim, RIM, x, 0.44, z);
+    solid(this.group, new THREE.BoxGeometry(st.width + 0.3, 0.3, h * 1.95), BLACK, 0, 0.45, 0); // dessous
+    const tire = new THREE.CylinderGeometry(st.wheel, st.wheel, 0.34, 20).rotateZ(Math.PI / 2);
+    const rim = new THREE.CylinderGeometry(st.wheel * 0.6, st.wheel * 0.6, 0.36, 12).rotateZ(Math.PI / 2);
+    for (const x of [-(st.width / 2 + 0.2), st.width / 2 + 0.2]) for (const z of [-1.35 * k, 1.4 * k]) {
+      solid(this.group, tire, TIRE, x, st.wheel, z); solid(this.group, rim, RIM, x, st.wheel, z);
     }
     const lamp = (z, c, intensity) => {
-      for (const x of [-0.62, 0.62]) solid(this.group, new THREE.BoxGeometry(0.42, 0.16, 0.12), new THREE.MeshStandardMaterial({ color: c, emissive: c, emissiveIntensity: intensity }), x, 0.88, z);
+      const material = new THREE.MeshStandardMaterial({ color: c, emissive: c, emissiveIntensity: intensity });
+      for (const x of [-0.62, 0.62]) solid(this.group, new THREE.BoxGeometry(0.42, 0.16, 0.12), material, x, st.top - 0.26, z);
     };
-    lamp(2.38, 0xfff3c4, 2); lamp(-2.38, 0xff2438, 1.4);
+    lamp(h + 0.23, 0xfff3c4, 2); lamp(-h - 0.23, 0xff2438, 1.4);
+    mergeParts(this.group);
     this.speed = 0;
   }
   move(dt) {
@@ -210,7 +283,16 @@ export class Car extends Entity {
 }
 
 export class PlayerCar extends Car {
-  constructor(scene) { super(scene, 0xff3d9a); this.group.rotation.y = Math.PI; }
+  constructor(scene) {
+    super(scene, 0xff3d9a, 'sports'); this.group.rotation.y = Math.PI;
+    // Lueur néon sous la caisse
+    const c = document.createElement('canvas'); c.width = c.height = 128;
+    const g = c.getContext('2d'), grad = g.createRadialGradient(64, 64, 4, 64, 64, 64);
+    grad.addColorStop(0, '#ffffff'); grad.addColorStop(1, '#000000'); g.fillStyle = grad; g.fillRect(0, 0, 128, 128);
+    const glow = new THREE.Mesh(new THREE.PlaneGeometry(4.2, 6.4), new THREE.MeshBasicMaterial({
+      map: new THREE.CanvasTexture(c), color: 0xff2f9a, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, fog: false }));
+    glow.rotation.x = -Math.PI / 2; glow.position.y = 0.06; this.group.add(glow);
+  }
   // Renvoie la force du choc contre le décor (0 = aucun)
   update(dt, axis, drifting, engineLevel, colliders) {
     const max = 30 + engineLevel * 3;
@@ -228,7 +310,7 @@ export class PlayerCar extends Car {
 
 export class TrafficCar extends Car {
   constructor(scene, path, index) {
-    super(scene, [0xffd29a, 0x8fe3d9, 0xc3a6ff, 0xfff1dc][index % 4]);
+    super(scene, [0xffd29a, 0x8fe3d9, 0xc3a6ff, 0xfff1dc, 0x4fa3ff, 0xffe14d, 0xf4f4f6, 0x3ee68a][index % 8], CAR_STYLES[(index * 3 + Math.floor(index / 4)) % 4]);
     this.path = path; this.lane = index % 2 ? 4 : -4; this.panic = 0;
     this.target = 1 + index % (path.length - 1);
     const [a, b] = [path[this.target - 1], path[this.target]];
