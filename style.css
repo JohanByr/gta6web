@@ -19,3 +19,6 @@ button,select{font:inherit;color:#fff;background:var(--night);border:2px solid v
 #play,#next,#replay{background:var(--pink);border-color:var(--pink);font-size:20px}
 button:focus-visible,select:focus-visible{outline:3px solid #fff}
 #items{display:grid;gap:10px;width:min(420px,100%)}#post{width:min(420px,100%)}
+#speedo{position:fixed;left:50%;bottom:44px;translate:-50%;display:flex;align-items:baseline;gap:8px;padding:6px 22px}
+#speedo b{font-size:40px;font-style:italic;color:var(--cyan);text-shadow:0 0 14px #29e7e0aa;min-width:3ch;text-align:right}
+#speedo small{opacity:.7}
