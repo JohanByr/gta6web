@@ -2,9 +2,9 @@
 const KEYS = {
   up: ['KeyW', 'ArrowUp'], down: ['KeyS', 'ArrowDown'],
   left: ['KeyA', 'ArrowLeft'], right: ['KeyD', 'ArrowRight'],
-  interact: ['KeyE'], run: ['ShiftLeft', 'ShiftRight'], car: ['KeyF'], horn: ['KeyH'], drift: ['Space'], pause: ['Escape'],
+  interact: ['KeyE'], run: ['ShiftLeft', 'ShiftRight'], car: ['KeyF'], horn: ['KeyH'], drift: ['Space'], pause: ['Escape'], map: ['KeyM', 'Tab'],
 };
-const PAD = { interact: 0, drift: 1, horn: 2, car: 3, run: 5, pause: 9, up: 12, down: 13, left: 14, right: 15 };
+const PAD = { interact: 0, drift: 1, horn: 2, car: 3, run: 5, pause: 9, map: 8, up: 12, down: 13, left: 14, right: 15 };
 
 export class InputManager {
   constructor() {

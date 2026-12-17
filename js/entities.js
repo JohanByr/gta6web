@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createRig, play } from './models.js';
+import { Pilot, randomPilot, nearestNode, DIRS, LANE, nodePos } from './city.js';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
@@ -11,9 +12,11 @@ function part(group, w, h, d, color, x, y, z, extra = {}) {
 }
 
 // Repousse un cercle hors des rectangles du décor ; renvoie true en cas de contact
+// colliders : tableau de rectangles ou grille spatiale (méthode near)
 export function collide(position, radius, colliders) {
   let hit = false;
-  for (const c of colliders) {
+  const list = colliders.near ? colliders.near(position.x, position.z) : colliders;
+  for (const c of list) {
     const dx = position.x - clamp(position.x, c.minX, c.maxX);
     const dz = position.z - clamp(position.z, c.minZ, c.maxZ);
     const d = Math.hypot(dx, dz);
@@ -49,7 +52,7 @@ class Entity {
   constructor(scene) { this.scene = scene; this.group = new THREE.Group(); scene.add(this.group); }
   get position() { return this.group.position; }
   remove() {
-    this.group.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); });
+    this.group.traverse(o => { o.geometry?.dispose(); if (!o.material?.userData.shared) o.material?.dispose(); });
     this.scene.remove(this.group);
   }
 }
@@ -95,6 +98,11 @@ export class Pedestrian extends Character {
       this.rig.object.traverse(o => { o.castShadow = false; });
     }
   }
+  // Réutilise le piéton sur un autre bout de trottoir
+  place(a, b) {
+    this.path = [a, b]; this.target = 1; this.panic = 0;
+    this.position.set(a[0], 0, a[1]);
+  }
   scare(from) {
     if (this.position.distanceTo(from) < 20) { this.panic = 2.5; this.from.copy(from); }
   }
@@ -129,28 +137,32 @@ export class PartnerAI extends Character {
     const list = Object.keys(ORDERS);
     this.order = list[(list.indexOf(this.order) + 1) % list.length];
   }
-  update(dt, player, map, colliders, room) {
-    let [x, z] = this.order === 'loot' ? map.vault : this.order === 'wait' ? map.car : [player.position.x, player.position.z];
+  // ctx : { vault, car, room } du commerce visé (room peut être null en dehors d'un braquage)
+  update(dt, player, ctx, colliders) {
+    const { room } = ctx;
+    let [x, z] = this.order === 'loot' && ctx.vault ? ctx.vault : this.order === 'wait' ? ctx.car : [player.position.x, player.position.z];
     // Passe par la porte quand la cible est de l'autre côté des murs
-    const inside = (px, pz) => px > room.minX && px < room.maxX && pz > room.minZ && pz < room.maxZ;
+    const inside = (px, pz) => !!room && px > room.minX && px < room.maxX && pz > room.minZ && pz < room.maxZ;
     const here = inside(this.position.x, this.position.z);
     let stop = 3;
-    if (here !== inside(x, z)) {
+    if (room && here !== inside(x, z)) {
       const aligned = Math.abs(this.position.z - room.doorZ) < 1.2 && Math.abs(this.position.x - room.maxX) < 3;
       x = room.maxX + (aligned === here ? 2 : -2); z = room.doorZ; stop = 0.3;
     }
     const dx = x - this.position.x, dz = z - this.position.z, d = Math.hypot(dx, dz);
     const moving = d > stop;
     this.walk(moving ? dx / d : 0, moving ? dz / d : 0, 8, dt, colliders);
-    this.atVault = this.order === 'loot' && d < 4;
+    this.atVault = this.order === 'loot' && !!ctx.vault && d < 4;
   }
 }
 
 // Le segment a → b est-il dégagé ?
-function sees(a, b, colliders) {
-  for (let i = 1; i < 20; i++) {
-    const x = a.x + (b.x - a.x) * i / 20, z = a.z + (b.z - a.z) * i / 20;
-    if (colliders.some(c => x > c.minX && x < c.maxX && z > c.minZ && z < c.maxZ)) return false;
+export function sees(a, b, colliders) {
+  const steps = Math.max(8, Math.min(40, Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / 3)));
+  for (let i = 1; i < steps; i++) {
+    const x = a.x + (b.x - a.x) * i / steps, z = a.z + (b.z - a.z) * i / steps;
+    const list = colliders.near ? colliders.near(x, z) : colliders;
+    if (list.some(c => x > c.minX && x < c.maxX && z > c.minZ && z < c.maxZ)) return false;
   }
   return true;
 }
@@ -308,27 +320,47 @@ export class PlayerCar extends Car {
   }
 }
 
+const COLORS = [0xffd29a, 0x8fe3d9, 0xc3a6ff, 0xfff1dc, 0x4fa3ff, 0xffe14d, 0xf4f4f6, 0x3ee68a];
+const yawOf = d => Math.atan2(DIRS[d][0], DIRS[d][1]);
+const turnTo = (car, wanted, rate, dt) => {
+  const turn = Math.atan2(Math.sin(wanted - car.group.rotation.y), Math.cos(wanted - car.group.rotation.y));
+  car.group.rotation.y += clamp(turn, -rate * dt, rate * dt);
+};
+
+// Voiture de la circulation : roule dans la voie de droite et tourne au hasard aux carrefours
 export class TrafficCar extends Car {
-  constructor(scene, path, index) {
-    super(scene, [0xffd29a, 0x8fe3d9, 0xc3a6ff, 0xfff1dc, 0x4fa3ff, 0xffe14d, 0xf4f4f6, 0x3ee68a][index % 8], CAR_STYLES[(index * 3 + Math.floor(index / 4)) % 4]);
-    this.path = path; this.lane = index % 2 ? 4 : -4; this.panic = 0;
-    this.target = 1 + index % (path.length - 1);
-    const [a, b] = [path[this.target - 1], path[this.target]];
-    this.position.set((a[0] + b[0]) / 2 + this.lane, 0, (a[1] + b[1]) / 2);
-    this.speed = 9;
+  constructor(scene, pilot = randomPilot(), index = 0) {
+    super(scene, COLORS[index % 8], CAR_STYLES[(index * 3 + Math.floor(index / 4)) % 4]);
+    this.index = index; this.panic = 0; this.respawn(pilot);
+  }
+  // Replace la voiture sur la route : pilot = prochain carrefour visé
+  respawn(pilot, back = 20 + Math.random() * 60) {
+    this.pilot = pilot; this.panic = 0; this.speed = 8;
+    const [tx, tz] = pilot.target(), [dx, dz] = DIRS[pilot.d];
+    this.position.set(tx - dx * back, 0, tz - dz * back);
+    this.group.rotation.y = yawOf(pilot.d);
   }
   honked(from) { if (this.position.distanceTo(from) < 22) this.panic = 2; }
-  update(dt) {
+  // others : voitures à éviter (le joueur, les autres véhicules)
+  update(dt, others = []) {
     this.panic = Math.max(0, this.panic - dt);
-    const [tx, tz] = this.path[this.target];
-    const offset = this.panic ? Math.sign(this.lane) * 9 : this.lane;
-    const dx = tx + offset - this.position.x, dz = tz - this.position.z;
-    if (Math.hypot(dx, dz) < 8) {
-      this.target = (this.target + 1) % this.path.length;
-      if (this.target === 0) { this.position.set(this.path[0][0] + this.lane, 0, this.path[0][1]); this.target = 1; }
+    let [tx, tz] = this.pilot.target(this.panic ? LANE + 4 : LANE);
+    if (Math.hypot(tx - this.position.x, tz - this.position.z) < 9) {
+      // Tout droit une fois sur deux, sinon virage au hasard
+      this.pilot.advance((options, p) => (options.includes(p.d) && Math.random() < 0.55 ? p.d : options[Math.floor(Math.random() * options.length)]));
+      [tx, tz] = this.pilot.target();
     }
-    this.group.rotation.y = Math.atan2(dx, dz);
-    this.speed = this.panic ? 15 : 9;
+    turnTo(this, Math.atan2(tx - this.position.x, tz - this.position.z), 2.4, dt);
+    // Freine si un véhicule est juste devant
+    const fx = Math.sin(this.group.rotation.y), fz = Math.cos(this.group.rotation.y);
+    let blocked = false;
+    for (const o of others) {
+      if (o === this) continue;
+      const dx = o.position.x - this.position.x, dz = o.position.z - this.position.z, d = Math.hypot(dx, dz);
+      if (d < 9 && (dx * fx + dz * fz) / (d || 1) > 0.8) { blocked = true; break; }
+    }
+    const goal = blocked ? 0 : this.panic ? 15 : 9;
+    this.speed += clamp(goal - this.speed, -20 * dt, 8 * dt);
     this.move(dt);
   }
 }
@@ -336,17 +368,18 @@ export class TrafficCar extends Car {
 export class PoliceCar extends Car {
   constructor(scene) {
     super(scene, 0x1a1d33);
-    this.bulbs = [0xff2040, 0x2060ff].map((color, i) => {
-      const x = i ? 0.38 : -0.38;
-      const bulb = part(this.group, 0.7, 0.22, 0.4, color, x, 2.0, -0.2, { emissive: color });
-      const light = new THREE.PointLight(color, 0, 28, 1.5);
-      light.position.set(x, 2.8, -0.2); this.group.add(light);
-      return { bulb, light };
-    });
-    // Portières blanches et barre de toit
+    // Gyrophares : seules les ampoules s'allument, les vrais éclairages sont un petit lot de lumières partagées (voir main.js)
+    this.bulbs = [0xff2040, 0x2060ff].map((color, i) => part(this.group, 0.7, 0.22, 0.4, color, i ? 0.38 : -0.38, 2.0, -0.2, { emissive: color }));
     for (const x of [-1.05, 1.05]) part(this.group, 0.06, 0.42, 1.7, 0xf4f4f6, x, 0.82, 0);
     part(this.group, 1.5, 0.08, 0.2, 0x111118, 0, 1.92, -0.2);
-    this.stun = 0; this.push = new THREE.Vector3();
+    this.stun = 0; this.push = new THREE.Vector3(); this.phase = 0; this.pilot = null;
+  }
+  // Fait apparaître la voiture sur une route, loin du joueur
+  spawn(pilot) {
+    this.pilot = pilot;
+    const [tx, tz] = pilot.target(0), [dx, dz] = DIRS[pilot.d];
+    this.position.set(tx - dx * 30, 0, tz - dz * 30);
+    this.group.rotation.y = yawOf(pilot.d); this.speed = 10;
   }
   // Coup de portière : propulse la voiture loin de l'attaquant
   ram(from) {
@@ -354,20 +387,32 @@ export class PoliceCar extends Car {
     this.stun = 1.5; this.speed = 0;
   }
   update(dt, time, target, colliders) {
-    this.bulbs.forEach(({ bulb, light }, i) => {
-      const on = Math.floor(time * 6) % 2 === i;
-      light.intensity = on ? 60 : 0; bulb.material.emissiveIntensity = on ? 2 : 0.15;
-    });
+    this.phase = Math.floor(time * 6) % 2;
+    this.bulbs.forEach((bulb, i) => { bulb.material.emissiveIntensity = this.phase === i ? 2 : 0.15; });
     this.stun = Math.max(0, this.stun - dt);
     this.position.addScaledVector(this.push, dt);
     this.push.multiplyScalar(Math.max(0, 1 - 3 * dt));
     if (!this.stun) {
-      const wanted = Math.atan2(target.x - this.position.x, target.z - this.position.z);
-      const turn = Math.atan2(Math.sin(wanted - this.group.rotation.y), Math.cos(wanted - this.group.rotation.y));
-      this.group.rotation.y += clamp(turn, -2 * dt, 2 * dt);
+      const dist = Math.hypot(target.x - this.position.x, target.z - this.position.z);
+      let goal = target;
+      // Loin ou derrière un immeuble : on suit les routes en choisissant à chaque carrefour la branche qui se rapproche du joueur
+      if (dist > 55 || !sees(this.position, target, colliders)) {
+        this.pilot ??= new Pilot(...nearestNode(this.position.x, this.position.z), 0);
+        let [tx, tz] = this.pilot.target(0);
+        if (Math.hypot(tx - this.position.x, tz - this.position.z) < 12) {
+          this.pilot.advance(options => options.reduce((best, d) => {
+            const ix = this.pilot.ix + DIRS[d][0], iz = this.pilot.iz + DIRS[d][1], [nx, nz] = nodePos(ix, iz);
+            const score = Math.hypot(nx - target.x, nz - target.z);
+            return !best || score < best.score ? { d, score } : best;
+          }, null).d);
+          [tx, tz] = this.pilot.target(0);
+        }
+        goal = { x: tx, z: tz };
+      } else this.pilot = null;
+      turnTo(this, Math.atan2(goal.x - this.position.x, goal.z - this.position.z), 2, dt);
       this.speed = Math.min(this.max ?? 29, this.speed + 12 * dt);
       // À pied : la patrouille s'arrête à ta hauteur au lieu de te traverser
-      if (this.max < 20 && this.position.distanceTo(target) < 2.8) this.speed = 0;
+      if (this.max < 20 && dist < 2.8) this.speed = 0;
       this.move(dt);
     }
     if (collide(this.position, 1.7, colliders)) this.speed *= 0.9;

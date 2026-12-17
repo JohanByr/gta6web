@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { GameState, MAPS } from './state.js';
+import { GameState } from './state.js';
 import { InputManager } from './input.js';
 import { AudioEngine } from './audio.js';
 import { World } from './world.js';
@@ -11,10 +11,12 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { loadModels } from './models.js';
+import { START, SITES, SAFEHOUSES, SECOURS, EXTRACTIONS, ROAD_HALF, pilotNear, randomSidewalk, randomPilot } from './city.js';
 import { PlayerController, PartnerAI, PlayerCar, TrafficCar, PoliceCar, Guard, Pedestrian, Effects, bumpCars } from './entities.js';
 
 const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('game'), antialias: true });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+let maxRatio = Math.min(devicePixelRatio, 1.5), ratio = maxRatio;
+renderer.setPixelRatio(ratio);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -64,58 +66,78 @@ const ui = new UI(state, {
   resume: () => { paused = false; ui.show(null); },
   quit: () => { paused = false; state.phase = 'menu'; ui.stopPick(); ui.show('menu'); },
   radio: () => { document.getElementById('radio').textContent = audio.toggleRadio() ? 'Couper la radio' : 'Radio Palm Wave'; },
+  waypoint: id => { state.waypoint = id; world.setTarget(id); paused = false; ui.show(null); },
 });
+
+// Deux gyrophares partagés, créés une fois : ajouter ou retirer une lumière à la volée forcerait toutes les matières à se recompiler (saccade)
+const sirens = [0xff2040, 0x2060ff].map(color => { const l = new THREE.PointLight(color, 0, 28, 1.5); scene.add(l); return l; });
 
 let player, partner, car, traffic = [], police = [], guards = [], pedestrians = [];
 let camYaw = Math.PI, fov = 58;
-let alarm = null, grab = 0; // secondes avant la police, temps de contact
-let paused = false, driving = false, shake = 0, cooldown = 0, crewTime = 0, time = 0;
+let alarm = null, grab = 0, lost = 0, extract = 0; // secondes avant la police, temps de contact, temps sans être vu, temps d'attente à l'extraction
+let paused = false, driving = false, shake = 0, cooldown = 0, crewTime = 0, time = 0, message = '', messageTime = 0;
 const hint = text => { document.getElementById('keys').textContent = text; };
+const say = text => { message = text; messageTime = 4; };
 const playing = () => state.phase === 'heist' || state.phase === 'getaway';
+const dist = (a, [x, z]) => Math.hypot(a.x - x, a.z - z);
+const inRoom = (p, room, pad = 0) => p.x > room.minX - pad && p.x < room.maxX + pad && p.z > room.minZ - pad && p.z < room.maxZ + pad;
+
+// Qualité : 'low' sans halo ni ombres ni post-traitement ; 'auto' ajuste la résolution selon les images par seconde
+function applyQuality() {
+  const q = state.quality;
+  maxRatio = q === 'low' ? 1 : Math.min(devicePixelRatio, 1.5);
+  ratio = q === 'low' ? 0.85 : maxRatio;
+  bloom.enabled = q !== 'low';
+  world.setShadows(q !== 'low');
+  renderer.setPixelRatio(ratio); resize();
+}
 
 function start() {
   audio.init(); state.reset(); state.phase = 'heist';
   [player, partner, car, ...traffic, ...police, ...guards, ...pedestrians].forEach(e => e?.remove());
   effects.clear(); ui.stopPick();
-  const map = state.map;
-  world.load(map, state.weather);
+  world.load(state.weather);
+  applyQuality();
   bloom.strength = world.params.bloom;
   grade.uniforms.vignette.value = state.weather === 'night' ? 0.55 : 0.4;
+  const [sx, sz] = START.car;
   player = new PlayerController(scene); partner = new PartnerAI(scene); car = new PlayerCar(scene);
-  player.position.set(map.car[0] - 4, 0, map.car[1]);
-  partner.position.set(map.car[0] - 6, 0, map.car[1] + 2);
-  car.position.set(map.car[0], 0, map.car[1]);
-  const path = [map.car, ...map.route.slice(1)];
-  car.group.rotation.y = Math.atan2(path[1][0] - path[0][0], path[1][1] - path[0][1]);
-  traffic = Array.from({ length: 16 }, (_, i) => {
-    const t = new TrafficCar(scene, path, i);
-    const a = path[t.target - 1], b = path[t.target], k = 0.3 + Math.random() * 0.65;
-    t.position.set(a[0] + (b[0] - a[0]) * k + t.lane, 0, a[1] + (b[1] - a[1]) * k);
-    return t;
+  car.position.set(sx, 0, sz); car.group.rotation.y = START.yaw;
+  player.position.set(sx - 1, 0, sz - 4.5); partner.position.set(sx - 3, 0, sz - 6.5);
+  traffic = Array.from({ length: 14 }, (_, i) => new TrafficCar(scene, pilotNear(sx, sz, 60, 320), i));
+  pedestrians = Array.from({ length: 14 }, (_, i) => {
+    const s = sidewalkNear(sx, sz, 5, 160) ?? randomSidewalk();
+    return new Pedestrian(scene, s.a, s.b, i);
   });
-  pedestrians = Array.from({ length: 12 }, (_, i) => {
-    const s = world.sidewalks[i % world.sidewalks.length], t0 = Math.random() * 0.6, t1 = t0 + 0.2 + Math.random() * 0.2;
-    const at = t => [s.a[0] + (s.b[0] - s.a[0]) * t, s.a[1] + (s.b[1] - s.a[1]) * t];
-    return new Pedestrian(scene, at(t0), at(t1), i);
-  });
-  const [vx, vz] = map.vault;
-  guards = [ // un garde de plus à chaque quartier
-    [[vx - 8, vz + 5], [vx + 8, vz + 5]],
-    [[vx - 9, vz + 13], [vx - 9, vz + 2]],
-    [[vx + 15, vz], [vx + 15, vz + 16]],
-  ].slice(0, 1 + MAPS.indexOf(map)).map(([a, b]) => new Guard(scene, a, b));
-  police = []; alarm = null; grab = 0; paused = false; driving = false; shake = cooldown = crewTime = 0;
-  camYaw = Math.PI; camera.position.set(map.car[0], 8, map.car[1] + 11);
+  // Un garde de plus dans les commerces les mieux gardés ; ils ne bougent que si le joueur est à proximité
+  guards = state.sites.flatMap(site => site.patrols.slice(0, site.guardCount).map(([a, b]) => {
+    const g = new Guard(scene, a, b); g.siteId = site.id; g.group.visible = false; return g;
+  }));
+  police = []; alarm = null; grab = lost = extract = 0; paused = false; driving = false; shake = cooldown = crewTime = 0;
+  camYaw = START.yaw; camera.position.set(sx - 12, 6, sz - 4.5);
+  say('Ville ouverte : M ouvre la carte, choisis un braquage');
   ui.show(null);
+}
+
+// Trottoir tiré au hasard à une certaine distance d'un point
+function sidewalkNear(x, z, min, max) {
+  for (let i = 0; i < 90; i++) {
+    const s = randomSidewalk(), d = Math.hypot(s.a[0] - x, s.a[1] - z);
+    if (d >= min && d <= max) return s;
+  }
+  return null;
 }
 
 function fail(reason) {
   state.phase = 'result'; ui.stopPick(); ui.fail(reason);
 }
 
-function takeLoot() {
-  state.hasLoot = true; world.loot.visible = false;
-  state.addNoise(15); audio.cash();
+function takeLoot(site) {
+  site.looted = true; world.markLooted(site.id);
+  state.hasLoot = true; state.target = site; state.phase = 'getaway';
+  state.addNoise(15); state.stars = Math.max(state.stars, 2); audio.cash();
+  if (alarm === null) alarm = 2;
+  say('Butin pris ! Fuis vers une planque ou une extraction');
 }
 
 function impact(position, damage) {
@@ -123,22 +145,38 @@ function impact(position, damage) {
 }
 
 function spawnPolice() {
+  const eye = driving ? car.position : player.position;
   const cop = new PoliceCar(scene);
-  const from = driving ? car : player, angle = car.group.rotation.y + (Math.random() - 0.5);
-  cop.position.set(from.position.x - Math.sin(angle) * 55, 0, from.position.z - Math.cos(angle) * 55);
+  cop.spawn(pilotNear(eye.x, eye.z, 90, 170));
   police.push(cop);
 }
 
+// Commerce non pillé le plus proche du joueur (dans 70 m)
+function activeSite() {
+  let best = null, bestDist = 70;
+  for (const s of state.sites) {
+    if (s.looted) continue;
+    const d = Math.hypot(player.position.x - s.pos[0], player.position.z - s.pos[1]);
+    if (d < bestDist) { best = s; bestDist = d; }
+  }
+  return best;
+}
+
 function updateOnFoot(dt) {
-  const map = state.map;
   const running = player.update(dt, input.axis, input.held.run, world.colliders);
   state.addNoise((running ? 9 : -1.5) * dt);
+  const site = activeSite();
+  // Le chrono et le bruit du braquage démarrent quand on entre dans le local
+  if (site && !state.hasLoot && state.target !== site && inRoom(player.position, site.room, 4)) state.startHeist(site);
   for (const guard of guards) {
+    const near = Math.hypot(guard.position.x - player.position.x, guard.position.z - player.position.z) < 80;
+    guard.group.visible = near;
+    if (!near) continue;
     const caught = guard.update(dt, player, alarm !== null, world.colliders);
     if (guard.seeing) state.addNoise(35 * dt);
     if (caught) return fail('Un garde t’a attrapé. Évite les cônes jaunes.');
   }
-  const nearVault = !state.hasLoot && Math.hypot(player.position.x - map.vault[0], player.position.z - map.vault[1]) < 5;
+  const nearVault = site && Math.hypot(player.position.x - site.vault[0], player.position.z - site.vault[1]) < 5;
   const nearCar = player.position.distanceTo(car.position) < 5;
   if (ui.pick) {
     if (!nearVault) ui.stopPick();
@@ -146,25 +184,41 @@ function updateOnFoot(dt) {
       const outcome = ui.pressPick();
       audio.beep(outcome !== 'miss');
       if (outcome === 'miss') state.addNoise(20);
-      if (outcome === 'open') takeLoot();
+      if (outcome === 'open') takeLoot(site);
     }
   } else if (input.pressed('interact')) {
     if (nearVault) ui.startPick(); else partner.nextOrder();
   }
   // Sans ton aide, le partenaire force le coffre lentement et bruyamment
-  if (!state.hasLoot && partner.atVault) {
+  if (site && partner.atVault) {
     crewTime += dt; state.addNoise(5 * dt);
-    if (crewTime > 12) { ui.stopPick(); takeLoot(); }
+    if (crewTime > 12) { crewTime = 0; ui.stopPick(); takeLoot(site); }
   }
-  if (nearCar && state.hasLoot && input.pressed('car')) {
-    if (partner.position.distanceTo(car.position) < 14) {
-      driving = true; partner.group.visible = player.group.visible = false;
-      state.phase = 'getaway'; if (!police.length) alarm = 2; state.stars = Math.max(state.stars, 2);
-    } else partner.order = 'follow';
-  }
+  if (nearCar && input.pressed('car')) { driving = true; partner.group.visible = player.group.visible = false; }
   hint(nearVault ? 'E forcer le coffre · Espace bloquer la goupille'
-    : !state.hasLoot ? 'Entre par la porte et évite les cônes de vision · E ordre au partenaire'
-    : nearCar ? 'F monter en voiture (attends ton partenaire)' : 'Butin pris ! Retourne à la voiture');
+    : site && inRoom(player.position, site.room, 20) && !state.hasLoot ? 'Entre par la porte et évite les cônes de vision · E ordre au partenaire'
+    : nearCar ? 'F monter en voiture' : state.hasLoot ? 'Butin pris ! Retourne à la voiture' : 'Va à ta voiture (F) ou marche vers un commerce · M carte');
+}
+
+// Extractions : planque (gratuite, mais grillée si la police te suit) ou secours (hélico / bateau, 25 % de commission)
+function checkExtraction(dt) {
+  if (!state.hasLoot) { extract = 0; return false; }
+  let holding = false;
+  for (const e of EXTRACTIONS) {
+    if (state.burned.has(e.id) || dist(car.position, e.pos) > e.r) continue;
+    if (e.kind === 'safe') {
+      if (police.some(p => p.position.distanceTo(car.position) < 40)) {
+        state.burned.add(e.id); world.setBurned(e.id); say(`${e.name} grillée : la police t’a suivi !`); audio.crash();
+      } else { audio.cash(); ui.result(state.finishMission('safe')); return true; }
+    } else {
+      holding = true; extract += dt;
+      hint(`${e.name} : reste immobile ${Math.max(0, 1.5 - extract).toFixed(1)} s`);
+      if (Math.abs(car.speed) > 4) extract = 0;
+      else if (extract > 1.5) { audio.cash(); ui.result(state.finishMission(e.kind)); return true; }
+    }
+  }
+  if (!holding) extract = 0;
+  return false;
 }
 
 function updateDriving(dt) {
@@ -181,66 +235,133 @@ function updateDriving(dt) {
     const bump = bumpCars(car, t);
     if (bump > 8 && !cooldown) impact(t.position, bump * 0.2);
   }
-  const [x, z] = state.map.safehouse;
-  if (Math.hypot(car.position.x - x, car.position.z - z) < 8) {
-    audio.cash(); ui.result(state.finishMission()); return;
-  }
+  if (checkExtraction(dt)) return;
   if (input.pressed('car') && Math.abs(car.speed) < 2) {
     driving = false; player.group.visible = partner.group.visible = true;
     player.position.copy(car.position).x -= 3;
     partner.position.copy(car.position).x += 3;
   }
-  hint('ZQSD conduire · Espace drift / coup de portière · H klaxon · Planque : zone verte');
+  if (!extract) hint(state.hasLoot ? 'Fuis ! Planque verte (gratuite mais surveillée) ou hélico / bateau (−25 %) · M carte' : 'ZQSD conduire · Espace drift · H klaxon · M carte · F descendre');
+}
+
+// Recycle la circulation et les piétons qui sont loin du joueur pour que la ville paraisse toujours vivante autour de lui
+function recycle(eye) {
+  for (const t of traffic) {
+    if (t.position.distanceTo(eye) > 260) t.respawn(pilotNear(eye.x, eye.z, 140, 250), 5);
+  }
+  const ped = pedestrians.find(p => p.position.distanceTo(eye) > 150);
+  if (ped) { const s = sidewalkNear(eye.x, eye.z, 60, 140); if (s) ped.place(s.a, s.b); }
 }
 
 function update(dt) {
-  time += dt; state.time += dt; cooldown = Math.max(0, cooldown - dt);
+  time += dt; state.time += dt; cooldown = Math.max(0, cooldown - dt); messageTime = Math.max(0, messageTime - dt);
   if (driving) updateDriving(dt); else updateOnFoot(dt);
   if (!playing()) return;
-  partner.update(dt, player, state.map, world.colliders, world.room);
-  traffic.forEach(t => t.update(dt));
+  const site = activeSite();
+  partner.update(dt, player, { vault: site && inRoom(player.position, site.room, 30) ? site.vault : null, car: [car.position.x, car.position.z], room: site?.room ?? null }, world.colliders);
   const eye = driving ? car.position : player.position;
+  const others = [car, ...traffic];
+  for (const t of traffic) t.update(dt, others);
   for (const p of pedestrians) { // inutile d'animer ce qui est hors de vue
-    p.group.visible = p.position.distanceTo(eye) < 80;
+    p.group.visible = p.position.distanceTo(eye) < 100;
     if (p.group.visible) p.update(dt, world.colliders);
   }
+  recycle(eye);
 
-  if (alarm === null && (state.noise >= 100 || state.phase === 'getaway')) alarm = 2;
+  if (alarm === null && state.noise >= 100) alarm = 2;
   if (alarm > 0) {
     alarm = Math.max(0, alarm - dt);
-    if (!driving) hint(`🚨 Alerte ! Police dans ${Math.ceil(alarm)} s · prends le butin et file à la voiture`);
+    if (!driving) hint(`🚨 Alerte ! Police dans ${Math.ceil(alarm)} s`);
   }
-  if (alarm === 0 && police.length < Math.max(1, state.stars)) spawnPolice();
-  const target = driving ? car.position : player.position;
+  if (alarm === 0 && police.length < Math.min(5, Math.max(1, state.stars))) spawnPolice();
+  const target = eye;
   let nearest = Infinity;
   for (const cop of police) {
     cop.max = driving ? 29 : 9; // à pied, tu peux la distancer en courant
     cop.update(dt, time, target, world.colliders);
     const d = cop.position.distanceTo(target);
     nearest = Math.min(nearest, d);
-    if (d > 90) cop.position.lerp(target, 0.6); // une patrouille semée revient dans la course
     if (driving) {
       const bump = bumpCars(cop, car);
       if (bump > 6 && !cooldown) impact(car.position, bump * 0.25);
     }
   }
+  // Police semée : personne à moins de 120 m pendant 8 secondes
+  if (police.length && nearest > 120) lost += dt; else lost = 0;
+  if (lost > 8) {
+    police.forEach(p => p.remove()); police = []; lost = 0; alarm = null;
+    state.stars = 0; state.noise = 0; say('Police semée !');
+  }
+  // Gyrophares : les deux lumières partagées suivent les voitures de police les plus proches
+  const close = [...police].sort((a, b) => a.position.distanceTo(eye) - b.position.distanceTo(eye));
+  sirens.forEach((light, i) => {
+    const cop = close[i] ?? close[0];
+    if (!cop) { light.intensity = 0; return; }
+    light.position.set(cop.position.x, 2.8, cop.position.z);
+    light.intensity = cop.phase === i ? 60 : 0;
+  });
   grab = !driving && nearest < 3 ? grab + dt : 0;
   if (grab > 1.2) return fail('Arrêté sur le trottoir. La discrétion, ça s’apprend.');
   if (state.hp <= 0) return fail('Ta voiture a rendu l’âme au milieu du boulevard.');
   audio.setSiren(nearest);
 }
 
+// Repère de la carte (commerces, planques, extractions) sous forme de points {id, x, z, ...}
+function mapData() {
+  const p = driving ? car.position : player.position;
+  const wp = state.waypoint && [...state.sites, ...EXTRACTIONS].find(e => e.id === state.waypoint);
+  return {
+    player: { x: p.x, z: p.z },
+    sites: state.sites.map(s => ({ ...s, x: s.pos[0], z: s.pos[1] })),
+    safehouses: SAFEHOUSES.map(h => ({ ...h, x: h.pos[0], z: h.pos[1], burned: state.burned.has(h.id) })),
+    secours: SECOURS.map(h => ({ ...h, x: h.pos[0], z: h.pos[1] })),
+    police: police.map(c => ({ x: c.position.x, z: c.position.z })),
+    guards: [],
+    partner: driving ? null : partner.position,
+    waypoint: wp ? { id: wp.id, x: wp.pos[0], z: wp.pos[1] } : null,
+  };
+}
+
+function objective(eye) {
+  if (messageTime > 0) return message;
+  if (state.hasLoot) {
+    const best = EXTRACTIONS.filter(e => !state.burned.has(e.id)).map(e => ({ e, d: dist(eye, e.pos) })).sort((a, b) => a.d - b.d)[0];
+    return `Butin : ${state.target.name}. Extraction la plus proche : ${best.e.name} (${Math.round(best.d)} m)`;
+  }
+  const wp = state.waypoint && [...state.sites, ...EXTRACTIONS].find(e => e.id === state.waypoint);
+  if (wp) return `Objectif : ${wp.name} · ${Math.round(dist(eye, wp.pos))} m`;
+  return 'Ville ouverte : M = carte et contrats';
+}
+
 const clock = new THREE.Clock(), goal = new THREE.Vector3(), look = new THREE.Vector3(0, 0, -10), lookGoal = new THREE.Vector3();
+let frames = 0, frameTime = 0;
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.05);
   input.update();
   ui.navigate(input);
-  if (input.pressed('pause') && playing()) { paused = !paused; ui.show(paused ? 'pause' : null); }
+  if (playing()) {
+    const onMap = ui.screen === 'mapview';
+    if (input.pressed('map')) {
+      if (onMap) { paused = false; ui.show(null); } else if (!paused) { paused = true; ui.openMap(mapData()); }
+    } else if (input.pressed('pause')) {
+      if (onMap) { paused = false; ui.show(null); } else { paused = !paused; ui.show(paused ? 'pause' : null); }
+    }
+  }
   if (playing() && !paused) update(dt);
   const active = playing() && !paused;
   audio.setEngine(car?.speed ?? 0, active && driving);
   if (!active) audio.setSiren(Infinity);
   if (!player) return;
+
+  // Résolution dynamique : on baisse la définition quand ça rame, on la remonte quand il y a de la marge
+  if (active && state.quality === 'auto') {
+    frames++; frameTime += dt;
+    if (frameTime > 1.5) {
+      const fps = frames / frameTime; frames = 0; frameTime = 0;
+      const next = fps < 42 ? Math.max(0.6, ratio - 0.15) : fps > 58 ? Math.min(maxRatio, ratio + 0.1) : ratio;
+      if (Math.abs(next - ratio) > 0.01) { ratio = next; renderer.setPixelRatio(ratio); resize(); }
+    }
+  }
 
   const focus = driving ? car.position : player.position;
   if (active) {
@@ -263,14 +384,12 @@ renderer.setAnimationLoop(() => {
     shake = Math.max(0, shake - dt * 3);
     camera.position.x += (Math.random() - 0.5) * shake;
     ui.hud(partner.order);
-    ui.radar({
-      player: focus, partner: driving ? null : partner.position,
-      loot: state.hasLoot ? null : world.loot.position,
-      safehouse: world.safe.position, police: police.map(p => p.position), guards: driving ? [] : guards.map(g => g.position),
-    }, time);
+    document.getElementById('objective').textContent = objective(focus);
+    const data = mapData();
+    ui.radar({ ...data, player: focus, guards: driving ? [] : guards.filter(g => g.group.visible).map(g => g.position), police: police.map(p => p.position) }, time);
   }
   grade.uniforms.time.value = performance.now() % 1000;
-  composer.render();
+  if (state.quality === 'low') renderer.render(scene, camera); else composer.render();
 });
 
 // Le bouton Jouer attend la fin du chargement des modèles 3D
@@ -280,8 +399,8 @@ loadModels().finally(() => { playButton.disabled = false; playButton.textContent
 
 // Accès de débogage : ouvrir la page avec #debug
 if (location.hash === '#debug') {
-  window.__dbg = { spawnPolice, state, input, world, scene, camera, renderer, start,
+  window.__dbg = { spawnPolice, state, input, world, scene, camera, renderer, start, takeLoot,
     get player() { return player; }, get car() { return car; }, get partner() { return partner; },
     get guards() { return guards; }, get pedestrians() { return pedestrians; }, get police() { return police; }, get traffic() { return traffic; },
-    drive(on) { driving = on; player.group.visible = partner.group.visible = !on; if (on) state.phase = 'getaway'; } };
+    drive(on) { driving = on; player.group.visible = partner.group.visible = !on; } };
 }

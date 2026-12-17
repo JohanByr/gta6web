@@ -1,5 +1,6 @@
 import { UPGRADES, MAX_LEVEL } from './state.js';
 import { ORDERS } from './entities.js';
+import { N, P, ORIGIN, ROAD_HALF, DISTRICTS, SAFEHOUSES, SECOURS, roadLine } from './city.js';
 
 const $ = id => document.getElementById(id);
 const money = n => '$' + n.toLocaleString('fr-FR');
@@ -11,12 +12,17 @@ const CAPTIONS = {
 };
 
 export class UI {
-  // actions : { play, resume, quit, next, replay, radio }
+  // actions : { play, resume, quit, next, replay, radio, waypoint }
   constructor(state, actions) {
-    this.state = state; this.pick = null; this.screen = 'menu';
+    this.state = state; this.actions = actions; this.pick = null; this.screen = 'menu';
     this.ctx = $('minimap').getContext('2d');
     const bind = (id, fn) => { $(id).onclick = e => { e.currentTarget.blur(); fn(); }; };
-    bind('play', () => { state.weather = $('weather').value; actions.play(); });
+    bind('play', () => {
+      state.weather = $('weather').value; state.quality = $('quality').value;
+      $('play').textContent = 'Génération de la ville…'; $('play').disabled = true;
+      setTimeout(() => { actions.play(); $('play').textContent = 'Jouer'; $('play').disabled = false; }, 60);
+    });
+    bind('close-map', actions.resume);
     bind('resume', actions.resume);
     bind('quit', actions.quit);
     bind('next', actions.next);
@@ -33,7 +39,7 @@ export class UI {
   // name : 'menu' | 'pause' | 'shop' | 'result' | null (en jeu)
   show(name) {
     this.screen = name;
-    for (const id of ['menu', 'pause', 'shop', 'result']) $(id).classList.toggle('hidden', id !== name);
+    for (const id of ['menu', 'pause', 'shop', 'result', 'mapview']) $(id).classList.toggle('hidden', id !== name);
     $('hud').classList.toggle('hidden', name !== null && name !== 'pause');
     $('total').textContent = money(this.state.save.money);
   }
@@ -59,23 +65,78 @@ export class UI {
     $('noise').value = noise; $('hp').value = hp;
   }
 
-  // data : { player, partner, loot, safehouse: {x,z} ou null, police: [{x,z}] }
+  // data : { player, partner, sites: [{x,z,looted}], safehouses: [{x,z,burned}], secours: [{x,z}], police, guards, waypoint }
+  // La ville est dessinée autour du joueur (nord en haut), 0,6 px par mètre
   radar(data, time) {
-    const c = this.ctx, { player } = data;
+    const c = this.ctx, { player } = data, S = 0.6, R = 80;
     c.clearRect(0, 0, 180, 180);
-    const dot = (point, color, size = 5) => {
+    c.strokeStyle = '#8f8ab0aa'; c.lineWidth = ROAD_HALF * 2 * S * 0.55;
+    c.beginPath();
+    for (let i = 0; i <= N; i++) {
+      const rx = 90 + (roadLine(i) - player.x) * S, rz = 90 + (roadLine(i) - player.z) * S;
+      c.moveTo(rx, 0); c.lineTo(rx, 180); c.moveTo(0, rz); c.lineTo(180, rz);
+    }
+    c.stroke();
+    const dot = (point, color, size = 5, square = false) => {
       if (!point) return;
-      let dx = (point.x - player.x) * 1.1, dz = (point.z - player.z) * 1.1;
+      let dx = (point.x - player.x) * S, dz = (point.z - player.z) * S;
       const d = Math.hypot(dx, dz);
-      if (d > 80) { dx *= 80 / d; dz *= 80 / d; } // hors champ : collé au bord
-      c.fillStyle = color; c.beginPath(); c.arc(90 + dx, 90 + dz, size, 0, Math.PI * 2); c.fill();
+      if (d > R) { dx *= R / d; dz *= R / d; } // hors champ : collé au bord
+      c.fillStyle = color; c.beginPath();
+      if (square) c.rect(90 + dx - size, 90 + dz - size, size * 2, size * 2); else c.arc(90 + dx, 90 + dz, size, 0, Math.PI * 2);
+      c.fill();
     };
-    dot(data.safehouse, '#3ee68a', 8);
-    dot(data.loot, '#ffd23f');
+    for (const h of data.safehouses) dot(h, h.burned ? '#ff3355' : '#3ee68a', 5);
+    for (const h of data.secours) dot(h, '#29e7e0', 5, true);
+    for (const s of data.sites) if (!s.looted) dot(s, '#ffd23f', 5, true);
+    if (data.waypoint) { dot(data.waypoint, '#ffffff', 8); c.strokeStyle = '#ff3d9a'; c.lineWidth = 2; const p = data.waypoint; const d = Math.hypot(p.x - player.x, p.z - player.z) * S; if (d < R) { c.beginPath(); c.arc(90 + (p.x - player.x) * S, 90 + (p.z - player.z) * S, 9, 0, Math.PI * 2); c.stroke(); } }
     dot(data.partner, '#3a8bff');
     for (const p of data.police) dot(p, Math.floor(time * 6) % 2 ? '#ff2040' : '#2060ff');
     for (const g of data.guards ?? []) dot(g, '#ff8c2a', 4);
     dot(player, '#ffffff', 6);
+  }
+
+  // Carte de toute la ville + liste des cibles ; cliquer sur une cible pose un repère
+  openMap(data) {
+    const canvas = $('bigmap'), c = canvas.getContext('2d'), W = canvas.width, span = 1120, k = W / span, off = span / 2;
+    const px = v => (v + off) * k;
+    c.clearRect(0, 0, W, W);
+    c.fillStyle = '#17123a'; c.fillRect(0, 0, W, W);
+    const quarters = { centre: [-560, -560], plage: [0, -560], usine: [-560, 0], marina: [0, 0] };
+    for (const [id, [x, z]] of Object.entries(quarters)) {
+      c.fillStyle = DISTRICTS[id].color + '55'; c.fillRect(px(x), px(z), 560 * k, 560 * k);
+      c.fillStyle = '#fff9'; c.font = 'bold 13px sans-serif'; c.fillText(DISTRICTS[id].name.toUpperCase(), px(x) + 10, px(z) + 22);
+    }
+    c.fillStyle = '#1a8fb3'; c.fillRect(px(515), 0, W - px(515), W); // mer
+    c.strokeStyle = '#d8d3ee'; c.lineWidth = ROAD_HALF * 2 * k;
+    c.beginPath();
+    for (let i = 0; i <= N; i++) { const v = px(roadLine(i)); c.moveTo(v, px(ORIGIN)); c.lineTo(v, px(-ORIGIN)); c.moveTo(px(ORIGIN), v); c.lineTo(px(-ORIGIN), v); }
+    c.stroke();
+    const mark = (p, color, label, square = true) => {
+      c.fillStyle = color; c.strokeStyle = '#000a'; c.lineWidth = 2; c.beginPath();
+      if (square) c.rect(px(p.x) - 6, px(p.z) - 6, 12, 12); else c.arc(px(p.x), px(p.z), 6, 0, Math.PI * 2);
+      c.fill(); c.stroke();
+      if (label) { c.fillStyle = '#fff'; c.font = '11px sans-serif'; c.fillText(label, px(p.x) + 9, px(p.z) + 4); }
+    };
+    for (const h of data.safehouses) mark(h, h.burned ? '#ff3355' : '#3ee68a', h.name, false);
+    for (const h of data.secours) mark(h, '#29e7e0', h.name, false);
+    for (const s of data.sites) mark(s, s.looted ? '#777' : '#ffd23f', s.name);
+    if (data.waypoint) { c.strokeStyle = '#ff3d9a'; c.lineWidth = 3; c.beginPath(); c.arc(px(data.waypoint.x), px(data.waypoint.z), 13, 0, Math.PI * 2); c.stroke(); }
+    for (const p of data.police) mark(p, '#ff2040', null, false);
+    mark(data.player, '#fff', 'Toi', false);
+
+    const items = [];
+    const entry = (p, text) => {
+      const b = document.createElement('button');
+      b.textContent = text; b.onclick = () => this.actions.waypoint(p.id);
+      if (data.waypoint?.id === p.id) b.classList.add('on');
+      items.push(b);
+    };
+    for (const s of data.sites) entry(s, `${s.looted ? '✔' : '💰'} ${s.name} · ${money(s.loot)} · ${s.guardCount} garde${s.guardCount > 1 ? 's' : ''}${s.contract ? ' · Contrat : ' + s.contract.label + ` (+${Math.round(s.contract.bonus * 100)} %)` : ''}`);
+    for (const h of data.safehouses) entry(h, `${h.burned ? '🔥' : '🏠'} ${h.name} · planque${h.burned ? ' grillée' : ''}`);
+    for (const h of data.secours) entry(h, `${h.kind === 'heli' ? '🚁' : '🚤'} ${h.name} · extraction (commission 25 %)`);
+    $('targets').replaceChildren(...items);
+    this.show('mapview');
   }
 
   startPick() {
@@ -105,11 +166,16 @@ export class UI {
   }
   stopPick() { this.pick = null; $('lockpick').classList.add('hidden'); }
 
-  result({ rank, gain, damage, time, place }) {
+  result({ rank, gain, damage, time, place, base, bonus, commission, kind, contract }) {
+    const extra = [
+      bonus ? `<p>🎯 Contrat « ${contract} » : +${money(bonus)}</p>` : '',
+      commission ? `<p>${kind === 'heli' ? '🚁 Hélicoptère' : '🚤 Bateau'} : commission −${money(commission)}</p>` : '',
+    ].join('');
     $('post').innerHTML = `
       <p><b>@duo_palmera</b> · ${place}</p>
       <h2>Rang ${rank}</h2>
       <p>${CAPTIONS[rank]}</p>
+      ${extra}
       <p>💰 ${money(gain)} · 💥 ${damage} de dégâts · ⏱️ ${time} s</p>
       <p>❤️ ${(gain * 3).toLocaleString('fr-FR')} · 💬 ${damage * 12 + 41} · #PalmeraGetaway</p>`;
     this.show('result');
