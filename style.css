@@ -22,3 +22,10 @@ button:focus-visible,select:focus-visible{outline:3px solid #fff}
 #speedo{position:fixed;left:50%;bottom:44px;translate:-50%;display:flex;align-items:baseline;gap:8px;padding:6px 22px}
 #speedo b{font-size:40px;font-style:italic;color:var(--cyan);text-shadow:0 0 14px #29e7e0aa;min-width:3ch;text-align:right}
 #speedo small{opacity:.7}
+
+#objective{position:fixed;top:64px;left:50%;transform:translateX(-50%);padding:6px 16px;font-size:14px;max-width:70vw;text-align:center}
+#mapview .mapwrap{display:flex;gap:18px;align-items:flex-start;max-width:96vw;flex-wrap:wrap;justify-content:center}
+#bigmap{width:min(70vh,92vw);height:min(70vh,92vw);border-radius:14px;border:3px solid var(--cyan)}
+#targets{display:flex;flex-direction:column;gap:6px;max-width:420px;max-height:70vh;overflow:auto}
+#targets button{text-align:left;font-size:13px;padding:8px 12px}
+#targets button.on{outline:2px solid #ff3d9a}

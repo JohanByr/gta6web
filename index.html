@@ -13,18 +13,21 @@
   <header class="glass"><b id="money">$0</b><span id="stars">☆☆☆☆☆</span><span id="partner">Partenaire : suit</span><button id="radio">Radio Palm Wave</button></header>
   <aside class="glass"><label>Bruit <meter id="noise" min="0" max="100" high="70" value="0"></meter></label><label>Véhicule <meter id="hp" min="0" max="100" low="30" value="100"></meter></label></aside>
   <canvas id="minimap" width="180" height="180"></canvas>
+  <div id="objective" class="glass"></div>
   <div id="speedo" class="glass hidden"><b id="kmh">0</b><small>km/h</small></div>
-  <p id="keys">ZQSD bouger · Maj courir · E ordre · F voiture · H klaxon · Espace drift · Échap pause</p>
+  <p id="keys">ZQSD bouger · Maj courir · E ordre · F voiture · H klaxon · M carte · Échap pause</p>
   <div id="lockpick" class="glass hidden"><div class="track"><i id="zone"></i><i id="cursor"></i></div><p>Espace pour bloquer la goupille</p></div>
 </div>
 <section id="menu" class="screen">
   <h1>Sunset Heist<small>Palmera Getaway</small></h1>
   <p>Butin sauvegardé : <b id="total">$0</b></p>
   <select id="weather"><option value="sunset">Coucher de soleil rose</option><option value="night">Nuit néon</option><option value="rain">Pluie tropicale</option></select>
+  <select id="quality"><option value="auto">Qualité : automatique</option><option value="high">Qualité : haute</option><option value="low">Qualité : basse (PC modeste)</option></select>
   <button id="play">Jouer</button><button id="fullscreen">Plein écran</button>
 </section>
 <section id="pause" class="screen hidden"><h2>Pause</h2><button id="resume">Reprendre</button><button id="quit">Menu</button></section>
-<section id="shop" class="screen hidden"><h2>Boutique</h2><div id="items"></div><button id="next">Prochain coup</button></section>
+<section id="mapview" class="screen hidden"><h2>Carte de Palmera</h2><div class="mapwrap"><canvas id="bigmap" width="560" height="560"></canvas><div id="targets"></div></div><button id="close-map">Fermer (M)</button></section>
+<section id="shop" class="screen hidden"><h2>Boutique</h2><div id="items"></div><button id="next">Retour en ville</button></section>
 <section id="result" class="screen hidden"><article id="post" class="glass"></article><button id="to-shop">Boutique / Améliorations</button><button id="replay">Rejouer</button></section>
 <script type="module" src="js/main.js"></script>
 </body>

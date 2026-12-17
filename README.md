@@ -18,12 +18,19 @@ Puis ouvrir http://localhost:8000.
 | F | Monter en voiture, descendre |
 | H | Klaxon |
 | Espace | Crochetage, drift, coup de portière |
+| M / Tab | Carte de la ville et contrats |
 | Échap | Pause |
 
 La manette est prise en charge.
 
 ## Contenu
 
-Trois quartiers, trois météos, police avec gyrophares, boutique d'améliorations (sauvegardée en localStorage) et audio entièrement généré avec la Web Audio API.
+Une ville ouverte d'environ 1 km avec quatre quartiers (centre-ville, plage, zone industrielle, marina), quatre braquages libres (contrats bonus tirés au sort : silencieux, éclair, sans casse), cinq planques et deux extractions de secours (hélicoptère et bateau, 25 % de commission). Une planque est grillée si la police te suit jusque-là.
+
+Trois météos, circulation et piétons qui se renouvellent autour du joueur, police qui suit les routes, boutique d'améliorations (sauvegardée en localStorage) et audio entièrement généré avec la Web Audio API.
+
+## Performances
+
+La ville est découpée en zones fusionnées par matériau et masquées selon la distance. Le menu propose la qualité Automatique (la résolution s'adapte aux images par seconde), Haute ou Basse (sans halo ni ombres, pour un PC modeste).
 
 Les modèles 3D animés et leurs crédits sont décrits dans `CREDITS.md`. Si un modèle ne charge pas, le jeu retombe sur des personnages simples en blocs.
