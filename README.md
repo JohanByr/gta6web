@@ -50,4 +50,4 @@ La ville est découpée en zones fusionnées par matériau et masquées selon la
 - **Haute** : ajoute l'occlusion ambiante (ombres de contact) — demande une bonne carte graphique.
 - **Basse** : sans halo, ombres, occlusion ni détail de toits — pour un PC modeste.
 
-Les modèles 3D animés et leurs crédits sont décrits dans `CREDITS.md`. Si un modèle ne charge pas, le jeu retombe sur des personnages simples en blocs.
+Tous les personnages (joueur, partenaire, piétons, gardes) et les véhicules sont **générés par code** (géométrie) : aucun fichier externe, donc rien d'autre à inclure que ce dossier. Les piétons ont des teints, cheveux et habits variés.
