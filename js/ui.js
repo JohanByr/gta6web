@@ -62,7 +62,7 @@ export class UI {
     $('money').textContent = money(save.money);
     $('stars').textContent = '★'.repeat(stars) + '☆'.repeat(5 - stars);
     $('partner').textContent = 'Partenaire : ' + ORDERS[order];
-    if (weaponName) $('weapon').textContent = '🔫 ' + weaponName;
+    if (weaponName) $('weapon').textContent = '⟐ ' + weaponName;
     $('noise').value = noise; $('hp').value = hp;
   }
 

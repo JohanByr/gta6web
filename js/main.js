@@ -10,6 +10,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { loadModels } from './models.js';
 import { START, SITES, SAFEHOUSES, SECOURS, EXTRACTIONS, ROAD_HALF, generateCity, groundY, pilotNear, randomSidewalk, randomPilot } from './city.js';
 import { PlayerController, PartnerAI, PlayerCar, TrafficCar, PoliceCar, Guard, Pedestrian, Effects, bumpCars, sees } from './entities.js';
@@ -27,31 +28,41 @@ renderer.toneMappingExposure = 0.9;
 const camera = new THREE.PerspectiveCamera(55, 1, 0.5, 600);
 // Rendu en flottant 16 bits avec anticrénelage, puis halo lumineux sur les néons et les fenêtres
 const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 }));
-const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.3, 0.6, 0.9);
-// Étalonnage : ombres violettes, lumières roses, vignettage, grain et flou radial à haute vitesse
+// Occlusion ambiante : ombres de contact qui ancrent les objets au sol (gros gain contre l'effet « plat »)
+const ao = new GTAOPass(scene, camera, 1, 1);
+ao.output = GTAOPass.OUTPUT.Default;
+ao.updateGtaoMaterial({ radius: 3.5, distanceExponent: 1, thickness: 1.2, scale: 1.1, samples: 10, distanceFallOff: 1, screenSpaceRadius: false });
+ao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 4, radiusExponent: 1, rings: 2, samples: 8 });
+const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.28, 0.5, 0.95); // seuil plus haut : seuls les néons/fenêtres brillent
+// Étalonnage cinéma : contraste, séparation chaud/froid, aberration chromatique, vignettage, grain, flou de vitesse
 const grade = new ShaderPass({
-  uniforms: { tDiffuse: { value: null }, time: { value: 0 }, blur: { value: 0 }, vignette: { value: 0.4 }, strength: { value: 1 } },
+  uniforms: { tDiffuse: { value: null }, time: { value: 0 }, blur: { value: 0 }, vignette: { value: 0.4 }, strength: { value: 1 }, contrast: { value: 1.14 }, aberr: { value: 1 } },
   vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-  fragmentShader: `uniform sampler2D tDiffuse; uniform float time, blur, vignette, strength; varying vec2 vUv;
+  fragmentShader: `uniform sampler2D tDiffuse; uniform float time, blur, vignette, strength, contrast, aberr; varying vec2 vUv;
     float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
     void main() {
       vec2 c = vUv - 0.5; float r = length(c);
-      vec3 col = texture2D(tDiffuse, vUv).rgb;
+      // Aberration chromatique légère vers les bords (lentille)
+      float a = aberr * (0.0015 + r * r * 0.004);
+      vec3 col = vec3(texture2D(tDiffuse, vUv - c * a).r, texture2D(tDiffuse, vUv).g, texture2D(tDiffuse, vUv + c * a).b);
       if (blur > 0.001) {
         vec3 acc = col;
         for (int i = 1; i < 7; i++) acc += texture2D(tDiffuse, vUv - c * blur * float(i) * 0.012 * smoothstep(0.1, 0.6, r) * 6.0).rgb;
         col = acc / 7.0;
       }
       float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      col = mix(col, col * vec3(0.86, 0.9, 1.14), (1.0 - smoothstep(0.0, 0.6, l)) * strength);
-      col = mix(col, col * vec3(1.12, 1.0, 0.92), smoothstep(0.4, 1.3, l) * strength);
-      col = mix(vec3(l), col, 1.0 + 0.2 * strength);
-      col *= 1.0 - vignette * smoothstep(0.3, 0.95, r * 1.4);
-      col += (hash(vUv * vec2(1920.0, 1080.0) + time) - 0.5) * 0.022;
+      // Séparation chaud/froid (teal dans les ombres, ambre dans les hautes lumières)
+      col = mix(col, col * vec3(0.82, 0.9, 1.18), (1.0 - smoothstep(0.0, 0.55, l)) * strength);
+      col = mix(col, col * vec3(1.16, 1.0, 0.88), smoothstep(0.4, 1.3, l) * strength);
+      col = mix(vec3(l), col, 1.0 + 0.28 * strength);               // saturation
+      col = (col - 0.5) * contrast + 0.5;                           // contraste (anti-rendu plat)
+      col = max(col, 0.0);
+      col *= 1.0 - vignette * smoothstep(0.25, 0.98, r * 1.42);
+      col += (hash(vUv * vec2(1920.0, 1080.0) + time) - 0.5) * 0.024;
       gl_FragColor = vec4(col, 1.0);
     }`,
 });
-composer.addPass(new RenderPass(scene, camera)); composer.addPass(bloom); composer.addPass(grade); composer.addPass(new OutputPass());
+composer.addPass(new RenderPass(scene, camera)); composer.addPass(ao); composer.addPass(bloom); composer.addPass(grade); composer.addPass(new OutputPass());
 const resize = () => {
   renderer.setSize(innerWidth, innerHeight, false);
   composer.setPixelRatio(renderer.getPixelRatio()); composer.setSize(innerWidth, innerHeight);
@@ -89,6 +100,8 @@ let camYaw = Math.PI, fov = 58, camUserYaw = 0, camPitch = 0;
 }
 let alarm = null, grab = 0, lost = 0, extract = 0; // secondes avant la police, temps de contact, temps sans être vu, temps d'attente à l'extraction
 let paused = false, driving = false, shake = 0, cooldown = 0, crewTime = 0, time = 0, message = '', messageTime = 0;
+let hitStop = 0, lastHp = 100, dmgFlash = 0, whiteFlash = 0;
+const dmgEl = document.getElementById('damage'), flashEl = document.getElementById('flash');
 const hint = text => { document.getElementById('keys').textContent = text; };
 const say = text => { message = text; messageTime = 4; };
 const playing = () => state.phase === 'heist' || state.phase === 'getaway';
@@ -101,6 +114,7 @@ function applyQuality() {
   maxRatio = q === 'low' ? 1 : Math.min(devicePixelRatio, 1.5);
   ratio = q === 'low' ? 0.85 : maxRatio;
   bloom.enabled = q !== 'low';
+  ao.enabled = q === 'high';                           // occlusion ambiante : seulement en qualité Haute (coûteuse)
   world.cullDist = q === 'low' ? 320 : 400;          // zones chargées autour du joueur
   world.setShadows(q !== 'low', q === 'high' ? 2048 : 1536);
   renderer.setPixelRatio(ratio); resize();
@@ -113,6 +127,7 @@ function start() {
   [player, partner, ...loose, ...traffic, ...police, ...guards, ...pedestrians].forEach(e => e?.remove());
   effects.clear(); ui.stopPick();
   world.built = null;      // force la reconstruction de la ville (la carte a changé)
+  world.detail = state.quality !== 'low';  // détail géométrique (corniches, toits) coupé en Basse
   world.load(state.weather);
   applyQuality();
   bloom.strength = world.params.bloom;
@@ -161,7 +176,10 @@ function takeLoot(site) {
 }
 
 function impact(position, damage) {
-  state.hit(damage); effects.sparks(position); audio.crash(); shake = 0.8; cooldown = 0.6;
+  state.hit(damage); effects.sparks(position); audio.crash();
+  shake = Math.min(1.2, 0.5 + damage * 0.06); cooldown = 0.6;
+  hitStop = Math.min(0.09, 0.03 + damage * 0.004); // bref figé d'image : donne du poids au choc
+  input.rumble(Math.min(1, 0.4 + damage * 0.05), 180);
 }
 
 function spawnPolice() {
@@ -216,7 +234,7 @@ function melee(w) {
     if (d < w.range && (dx * fx + dz * fz) / (d || 1) > 0.1) { p.hitBy(player.position); effects.sparks(p.position); hit = true; }
   }
   smashNearbyCases();
-  if (hit) { pedestrians.forEach(p => p.scare(player.position)); audio.crash(); state.addNoise(w.noise); }
+  if (hit) { pedestrians.forEach(p => p.scare(player.position)); audio.crash(); state.addNoise(w.noise); input.rumble(0.3, 90); }
 }
 
 // Tir : rayon depuis le joueur dans l'axe de la caméra, touche police / gardes / piétons
@@ -236,7 +254,7 @@ function shoot(w) {
   for (const p of pedestrians) if (p.group.visible && p.knocked <= 0) consider(p, 1.0, 'ped');
   const end = best ? new THREE.Vector3(best.obj.position.x, origin.y + 1.1, best.obj.position.z)
     : new THREE.Vector3(origin.x + dirx * bestT, muzzle.y, origin.z + dirz * bestT);
-  effects.tracer(muzzle, end); audio.shot(); shake = 0.18;
+  effects.tracer(muzzle, end); audio.shot(); shake = 0.2; whiteFlash = 0.12; input.rumble(0.35, 90);
   state.addNoise(w.noise); state.stars = Math.max(state.stars, 3);
   if (alarm === null) alarm = 2;
   if (!best) return;
@@ -377,6 +395,7 @@ function updateDriving(dt) {
   const force = car.drive(dt, input.axis, drifting, state.save.upgrades.engine, world.colliders);
   if (force > 6 && !cooldown) impact(car.position, force * 0.4);
   if (drifting && Math.abs(car.speed) > 10 && input.axis.x) effects.skid(car);
+  if (drifting && Math.abs(car.speed) > 17 && Math.random() < 0.3) effects.smoke(car.position); // fumée de pneus
   if (input.pressed('horn')) { audio.horn(); traffic.forEach(t => t.honked(car.position)); pedestrians.forEach(p => p.scare(car.position)); }
   if (Math.abs(car.speed) > 14) pedestrians.forEach(p => { if (p.position.distanceTo(car.position) < 7) p.scare(car.position); });
   if (input.pressed('drift')) {
@@ -507,7 +526,10 @@ function objective(eye) {
 const clock = new THREE.Clock(), goal = new THREE.Vector3(), look = new THREE.Vector3(0, 0, -10), lookGoal = new THREE.Vector3();
 let frames = 0, frameTime = 0;
 renderer.setAnimationLoop(() => {
-  const dt = Math.min(clock.getDelta(), 0.05);
+  const real = Math.min(clock.getDelta(), 0.05);
+  // Hit-stop : le temps du jeu ralentit un court instant sur les gros chocs (du poids à l'impact)
+  hitStop = Math.max(0, hitStop - real);
+  const dt = hitStop > 0 ? real * 0.12 : real;
   input.update();
   ui.navigate(input);
   if (playing()) {
@@ -556,13 +578,22 @@ renderer.setAnimationLoop(() => {
     grade.uniforms.blur.value += ((driving ? Math.max(0, fwd - 30) / 70 : 0) - grade.uniforms.blur.value) * (1 - Math.exp(-5 * dt));
     document.getElementById('speedo').classList.toggle('hidden', !driving);
     document.getElementById('kmh').textContent = Math.round(fwd * 4);
-    shake = Math.max(0, shake - dt * 3);
-    camera.position.x += (Math.random() - 0.5) * shake;
+    shake = Math.max(0, shake - real * 3);
+    const amp = shake * 0.9;
+    camera.position.x += (Math.random() - 0.5) * amp; camera.position.y += (Math.random() - 0.5) * amp * 0.7;
+    // Flash rouge quand on encaisse ; pulsation quand la santé est basse
+    if (state.hp < lastHp - 0.3) dmgFlash = Math.min(1, dmgFlash + 0.2 + (lastHp - state.hp) * 0.05);
+    lastHp = state.hp;
+    if (state.hp < 30) dmgFlash = Math.max(dmgFlash, 0.1 + 0.07 * (0.5 + 0.5 * Math.sin(time * 7)));
     ui.hud(partner.order, WEAPONS[state.weapon].name);
     document.getElementById('objective').textContent = objective(focus);
     const data = mapData();
     ui.radar({ ...data, player: focus, guards: driving ? [] : guards.filter(g => g.group.visible).map(g => g.position), police: police.map(p => p.position) }, time, camYaw);
   }
+  // Superpositions d'impact (toujours décrémentées, même en pause)
+  dmgFlash = Math.max(0, dmgFlash - real * 2.2); whiteFlash = Math.max(0, whiteFlash - real * 4.5);
+  if (!active) { dmgFlash = 0; }
+  dmgEl.style.opacity = dmgFlash; flashEl.style.opacity = whiteFlash;
   grade.uniforms.time.value = performance.now() % 1000;
   if (state.quality === 'low') renderer.render(scene, camera); else composer.render();
 });

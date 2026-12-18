@@ -146,7 +146,7 @@ export class World {
     this.colliders = new ColliderGrid();
     this.chunks = new Map(); this.pending = []; this.palms = []; this.parked = []; this.roofs = [];
     this.cache = new Map(); this.signs = new Map(); this.styles = new Map();
-    this.rain = null; this.built = null; this.shadows = true;
+    this.rain = null; this.built = null; this.shadows = true; this.detail = true;
     this.sites = []; this.marks = new Map(); this.shops = []; this.targetId = null;
   }
 
@@ -456,18 +456,33 @@ export class World {
   }
 
   building(w, h, d, x, gy, z, style, glow, rand, st) {
-    this.box(w + 0.4, 7, d + 0.4, 0x5c5b66, x, gy - 3.5, z); // jupe : comble le vide sous l'immeuble sur les pentes
+    // Fondation sombre (comble le vide sur les pentes + socle béton, plus de bandeau clair)
+    this.box(w + 0.5, 6, d + 0.5, 0x33333c, x, gy - 2.6, z, { roughness: 0.95 });
+    this.box(w + 0.7, 0.9, d + 0.7, 0x26262d, x, gy + 0.3, z, { roughness: 0.9 }); // plinthe
     this.tier(w, h, d, x, gy, z, style, glow);
-    let top = gy + h;
+    // Relief de façade : corniches d'étage + pilastres d'angle (captent lumière et occlusion)
+    if (this.detail) {
+      const bands = Math.min(6, Math.floor(h / 7));
+      for (let i = 1; i <= bands; i++) this.box(w + 0.3, 0.3, d + 0.3, 0xdfd9cf, x, gy + (h * i) / (bands + 1), z, { roughness: 0.8 });
+      for (const sx of [-1, 1]) for (const sz of [-1, 1]) this.box(0.55, h, 0.55, 0xcfc8bd, x + sx * (w / 2), gy + h / 2, z + sz * (d / 2), { roughness: 0.85 });
+    }
     if (st.tier && h > 22) {
       const upper = 4 + rand() * 4;
       this.tier(w * 0.7, upper, d * 0.7, x, gy + h, z, style, glow);
       this.box(w * 0.7 + 0.5, 0.4, d * 0.7 + 0.5, 0xe9e4da, x, gy + h + upper + 0.1, z);
-      top = gy + h + upper;
     }
-    this.box(w + 0.5, 0.5, d + 0.5, 0xe9e4da, x, gy + h + 0.1, z);
-    this.box(2.2, 1.2, 2.2, 0x8b8e96, x + w * 0.2, top + 0.9, z - d * 0.2);
-    this.box(w + 0.15, 3.4, d + 0.15, 0x2d4a6b, x, gy + 1.7, z, { metalness: 0.25, roughness: 0.35, emissive: 0xffb066, emissiveIntensity: 0.12 + glow * 0.3 });
+    this.box(w + 0.6, 0.6, d + 0.6, 0xe9e4da, x, gy + h + 0.15, z); // corniche sommet
+    // Toit détaillé : acrotère, réservoir d'eau, édicule, clim
+    const roofY = gy + h + 0.3;
+    if (this.detail) {
+      for (const [ex, ez] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) this.box(ex ? 0.25 : w + 0.5, 0.9, ez ? 0.25 : d + 0.5, 0x9a94a0, x + ex * (w / 2 + 0.15), roofY + 0.45, z + ez * (d / 2 + 0.15), { roughness: 0.85 });
+      this.mesh(new THREE.CylinderGeometry(1.1, 1.1, 1.9, 10), 0x6b655f, x - w * 0.22, roofY + 0.95, z + d * 0.2, { roughness: 0.9 });
+      this.box(2.6, 1.8, 2.6, 0x7a7680, x + w * 0.2, roofY + 0.9, z - d * 0.2, { roughness: 0.85 });
+      this.box(1.4, 0.8, 1.4, 0x8b8e96, x - w * 0.25, roofY + 0.4, z - d * 0.22, { roughness: 0.8 });
+    } else {
+      this.box(2.2, 1.2, 2.2, 0x8b8e96, x + w * 0.2, roofY + 0.6, z - d * 0.2);
+    }
+    this.box(w + 0.15, 3.4, d + 0.15, 0x2d4a6b, x, gy + 1.7, z, { metalness: 0.25, roughness: 0.35, emissive: 0xffb066, emissiveIntensity: 0.1 + glow * 0.28 }); // vitrine rez-de-chaussée
     if (st.awning) {
       const awning = AWNINGS[Math.floor(rand() * 4)];
       for (const side of [-1, 1]) {

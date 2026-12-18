@@ -20,7 +20,7 @@ export class InputManager {
   // À appeler une fois par image, avant la logique de jeu
   update() {
     const pad = [...(navigator.getGamepads?.() ?? [])].find(Boolean);
-    this.previous = this.held; this.held = {};
+    this.pad = pad; this.previous = this.held; this.held = {};
     for (const [action, codes] of Object.entries(KEYS)) {
       this.held[action] = codes.some(c => this.codes.has(c)) || !!pad?.buttons[PAD[action]]?.pressed;
     }
@@ -31,4 +31,8 @@ export class InputManager {
     this.look = { x: dead(pad?.axes[2] ?? 0), y: dead(pad?.axes[3] ?? 0) }; // stick droit : caméra
   }
   pressed(action) { return !!this.held[action] && !this.previous[action]; }
+  // Vibration de la manette (ignorée si non supportée)
+  rumble(strength = 0.5, ms = 150) {
+    this.pad?.vibrationActuator?.playEffect?.('dual-rumble', { duration: ms, strongMagnitude: strength, weakMagnitude: strength * 0.7 }).catch(() => {});
+  }
 }
