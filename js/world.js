@@ -9,9 +9,9 @@ import {
 export { ROAD_HALF };
 
 const WEATHERS = {
-  sunset: { sky: 0xff8fb4, top: 0x35266f, ground: 0xb9a9b0, paving: 0xf0e2dc, road: 0x8e8a9c, sea: 0x18a3b8, sun: 0xffb27a, power: 2.7, ambient: 0.85, glow: 0.35, windows: 0.2, rough: 0.9, bloom: 0.32, sunDir: [0.45, 0.12, -0.88], sunPos: [-46, 30, 26], disc: [0xffd35a, 0xff3f8e, 1] },
-  night:  { sky: 0x2a1759, top: 0x03041a, ground: 0x3a3d4c, paving: 0x6d7088, road: 0x62667a, sea: 0x0d2244, sun: 0x8fa0ff, power: 0.5, ambient: 0.5, glow: 1.8, windows: 1.1, rough: 0.6, bloom: 0.85, sunDir: [-0.4, 0.2, -0.9], sunPos: [-30, 45, 20], disc: [0xe4eaff, 0x8a6bff, 0.9] },
-  rain:   { sky: 0x8a8fb0, top: 0x3d4759, ground: 0x55585f, paving: 0x8d9099, road: 0x50545f, sea: 0x2a5066, sun: 0xc4d0e4, power: 0.9, ambient: 0.9, glow: 1, windows: 0.7, rough: 0.4, bloom: 0.5, sunDir: [0, 0.3, -1], sunPos: [-30, 45, 20], disc: [0xffffff, 0xffffff, 0] },
+  sunset: { terrain: 0x3a3640, sky: 0xff8fb4, top: 0x35266f, ground: 0xb9a9b0, paving: 0xf0e2dc, road: 0x8e8a9c, sea: 0x18a3b8, sun: 0xffb27a, power: 2.7, ambient: 0.85, glow: 0.35, windows: 0.2, rough: 0.9, bloom: 0.32, sunDir: [0.45, 0.12, -0.88], sunPos: [-46, 30, 26], disc: [0xffd35a, 0xff3f8e, 1] },
+  night:  { terrain: 0x201e29, sky: 0x2a1759, top: 0x03041a, ground: 0x3a3d4c, paving: 0x6d7088, road: 0x62667a, sea: 0x0d2244, sun: 0x8fa0ff, power: 0.5, ambient: 0.5, glow: 1.8, windows: 1.1, rough: 0.6, bloom: 0.85, sunDir: [-0.4, 0.2, -0.9], sunPos: [-30, 45, 20], disc: [0xe4eaff, 0x8a6bff, 0.9] },
+  rain:   { terrain: 0x2f2f39, sky: 0x8a8fb0, top: 0x3d4759, ground: 0x55585f, paving: 0x8d9099, road: 0x50545f, sea: 0x2a5066, sun: 0xc4d0e4, power: 0.9, ambient: 0.9, glow: 1, windows: 0.7, rough: 0.4, bloom: 0.5, sunDir: [0, 0.3, -1], sunPos: [-30, 45, 20], disc: [0xffffff, 0xffffff, 0], wet: true },
 };
 export { WEATHERS };
 
@@ -309,8 +309,8 @@ export class World {
     const pos = geo.attributes.position;
     for (let i = 0; i < pos.count; i++) pos.setY(i, groundY(cx + pos.getX(i), cz + pos.getZ(i)) - 0.12);
     geo.computeVertexNormals();
-    const pave = paving(); pave.repeat.set(170, 180);
-    this.ground = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: w.paving, map: pave, roughness: 0.92 }));
+    const gtex = grain(); gtex.repeat.set(260, 280);
+    this.ground = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: w.terrain, map: gtex, roughness: 0.96 }));
     this.ground.position.set(cx, 0, cz); this.ground.receiveShadow = true; this.ground.matrixAutoUpdate = false; this.ground.updateMatrix();
     this.root.add(this.ground);
     const sea = new THREE.Mesh(new THREE.BoxGeometry(700, 2, 1400), new THREE.MeshStandardMaterial({ color: w.sea, roughness: 0.2, metalness: 0.3 }));
@@ -353,48 +353,69 @@ export class World {
 
   buildRoads(w, rand) {
     const hr = ROAD_HALF;
-    const asphalt = this.shared('asphalt', () => new THREE.MeshStandardMaterial({ color: w.road, map: grain(), roughness: w.rough, metalness: 0.08 }));
-    const walk = this.shared('walk', () => new THREE.MeshStandardMaterial({ color: 0xc9c3b8, map: paving(), roughness: 0.9 }));
-    const paint = this.material(0xfff1dc, {});
+    // Bitume foncé (nettement plus sombre que trottoirs/sol) ; brillant et un peu métallique sous la pluie
+    const asphalt = this.shared('asphalt', () => new THREE.MeshStandardMaterial({ color: w.wet ? 0x26262e : 0x2f2d37, map: grain(), roughness: w.wet ? 0.45 : 0.9, metalness: w.wet ? 0.3 : 0.05 }));
+    const walk = this.shared('walk', () => new THREE.MeshStandardMaterial({ color: 0xb4b0a6, map: paving(), roughness: 0.9 }));
+    const yellow = this.material(0xf0bb33, {});   // ligne centrale
+    const white = this.material(0xe9ecee, {});    // lignes de bord, passages piétons
+    const curbC = this.material(0xc7c2b6, {});     // bordure
     const glow = this.material(0xfff0c2, { emissive: 0xffd98a, emissiveIntensity: w.glow });
-    const pole = this.material(0x3c3f47, {});
+    const pole = this.material(0x34373f, {});
     const palmSpots = [];
 
-    for (let i = 0; i <= N; i++) for (let j = 0; j <= N; j++) this.patch(roadLine(i), roadLine(j), hr, asphalt);
+    for (let i = 0; i <= N; i++) for (let j = 0; j <= N; j++) {
+      this.patch(roadLine(i), roadLine(j), hr, asphalt);
+      if (i > 0 && i < N && j > 0 && j < N) this.crosswalks(roadLine(i), roadLine(j), hr, white); // passages piétons aux carrefours internes
+    }
     for (const horizontal of [true, false]) {
       for (let line = 0; line <= N; line++) for (let k = 0; k < N; k++) {
         const a = ORIGIN + k * P + hr, b = ORIGIN + (k + 1) * P - hr, across = roadLine(line);
         const [ax, az, bx, bz] = horizontal ? [a, across, b, across] : [across, a, across, b];
+        const px = horizontal ? 0 : 1, pz = horizontal ? 1 : 0; // perpendiculaire (décalage latéral)
         this.strip(ax, az, bx, bz, hr, asphalt);
-        // marquage central pointillé
+        // ligne centrale jaune pointillée
         const len = b - a, steps = Math.round(len / 10);
         for (let t = 0; t < steps; t++) {
-          const f = (t + 0.5) / steps, mx = ax + (bx - ax) * f, mz = az + (bz - az) * f;
-          this.strip(horizontal ? mx - 2 : mx, horizontal ? mz : mz - 2, horizontal ? mx + 2 : mx, horizontal ? mz : mz + 2, 0.18, paint, 0.14);
+          const f = (t + 0.3) / steps, mx = ax + (bx - ax) * f, mz = az + (bz - az) * f, g = (t + 0.7) / steps;
+          this.strip(mx, mz, ax + (bx - ax) * g, az + (bz - az) * g, 0.16, yellow, 0.14);
         }
         for (const side of [-1, 1]) {
-          const off = side * (hr + 2);
-          const [sx0, sz0, sx1, sz1] = horizontal ? [ax, az + off, bx, bz + off] : [ax + off, az, bx + off, bz];
-          this.strip(sx0, sz0, sx1, sz1, 2.6, walk, 0.2); // trottoir
+          // ligne de bord blanche continue
+          this.strip(ax + px * side * (hr - 0.7), az + pz * side * (hr - 0.7), bx + px * side * (hr - 0.7), bz + pz * side * (hr - 0.7), 0.13, white, 0.14);
+          // bordure surélevée + trottoir
+          this.strip(ax + px * side * (hr + 0.3), az + pz * side * (hr + 0.3), bx + px * side * (hr + 0.3), bz + pz * side * (hr + 0.3), 0.35, curbC, 0.26);
+          const off = side * (hr + 2.6);
+          this.strip(ax + px * off, az + pz * off, bx + px * off, bz + pz * off, 2.3, walk, 0.22); // trottoir
           for (const t of [-34, 0, 34]) {
-            const f = 0.5 + t / len, lx = ax + (bx - ax) * f + (horizontal ? 0 : off), lz = az + (bz - az) * f + (horizontal ? off : 0);
+            const f = 0.5 + t / len, lx = ax + (bx - ax) * f + px * off, lz = az + (bz - az) * f + pz * off;
             const gy = groundY(lx, lz);
-            this.put(new THREE.BoxGeometry(0.25, 6, 0.25), pole, lx, gy + 3, lz);
+            this.put(new THREE.BoxGeometry(0.22, 6, 0.22), pole, lx, gy + 3, lz);
             this.put(new THREE.BoxGeometry(horizontal ? 0.6 : 1.4, 0.3, horizontal ? 1.4 : 0.6), glow, horizontal ? lx : lx - side * 0.6, gy + 6, horizontal ? lz - side * 0.6 : lz, false);
           }
           for (const t of [-17, 17]) {
             const f = 0.5 + t / len;
-            palmSpots.push(horizontal ? [ax + (bx - ax) * f, az + side * (hr + 4)] : [ax + side * (hr + 4), az + (bz - az) * f]);
+            palmSpots.push(horizontal ? [ax + (bx - ax) * f, az + side * (hr + 4.2)] : [ax + side * (hr + 4.2), az + (bz - az) * f]);
           }
         }
         if (rand() < 0.22) {
           const side = rand() < 0.5 ? -1 : 1, f = 0.3 + rand() * 0.4, off = side * (hr - 1.9);
-          const px = horizontal ? ax + (bx - ax) * f : ax + off, pz = horizontal ? az + off : az + (bz - az) * f;
-          if (Math.hypot(px - SAFEHOUSES[0].pos[0], pz - SAFEHOUSES[0].pos[1]) > 30) this.parkCar(px, pz, horizontal, side, rand);
+          const cx2 = horizontal ? ax + (bx - ax) * f : ax + off, cz2 = horizontal ? az + off : az + (bz - az) * f;
+          if (Math.hypot(cx2 - SAFEHOUSES[0].pos[0], cz2 - SAFEHOUSES[0].pos[1]) > 30) this.parkCar(cx2, cz2, horizontal, side, rand);
         }
       }
     }
     for (const [x, z] of palmSpots) if (rand() < 0.8) this.palm(x, z, rand);
+  }
+
+  // Passages piétons (zébrures blanches) sur les quatre approches d'un carrefour
+  crosswalks(cx, cz, hr, white) {
+    for (const [ox, oz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const bx = cx + ox * (hr + 1.4), bz = cz + oz * (hr + 1.4); // juste en dehors du carrefour
+      for (let s = -hr + 1.4; s <= hr - 1.4; s += 1.7) {
+        if (ox) this.strip(bx - 1.3, bz + s, bx + 1.3, bz + s, 0.4, white, 0.16); // barres le long de x
+        else this.strip(bx + s, bz - 1.3, bx + s, bz + 1.3, 0.4, white, 0.16);    // barres le long de z
+      }
+    }
   }
 
   parkCar(x, z, horizontal, side, rand) {

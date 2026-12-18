@@ -1,9 +1,45 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { createRig, play } from './models.js';
-import { Pilot, randomPilot, nearestNode, DIRS, LANE, nodePos, groundY, slopeAt } from './city.js';
+import { Pilot, randomPilot, nearestNode, DIRS, LANE, nodePos, groundY } from './city.js';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+// --- Personnages humains construits en géométrie (teints, cheveux, habits variés) ---
+const SKINS = [0xf3c9a6, 0xe6b088, 0xd49a6a, 0xa8703f, 0x7a4a24, 0xf7d7bb];
+const HAIRS = [0x241a12, 0x3d2817, 0x120f0d, 0x5c3a1e, 0x9a9a9a, 0xc9a05a, 0x6b3b2a, 0x8a1f1f];
+const PANTS = [0x2a2f45, 0x34343c, 0x45392a, 0x1f3a4a, 0x4a2f3a, 0x3a4a2f, 0x55504a];
+const SHOES = [0x15151a, 0x2a2018, 0x3a3a40, 0xeeeeee];
+let charSeed = 1;
+const prng = s => () => (s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+
+// Construit un humain articulé dans `group`. Renvoie les pivots de jambes et de bras pour l'animation.
+function buildHuman(group, { skin, hair, shirt, pants, shoes }) {
+  const mat = (c, extra) => { const m = new THREE.MeshStandardMaterial({ color: c, roughness: 0.82, ...extra }); return m; };
+  const Sk = mat(skin), Sh = mat(shirt, { roughness: 0.78 }), Pa = mat(pants), Ha = mat(hair, { roughness: 0.95 }), Bo = mat(shoes, { roughness: 0.6 }), Ey = mat(0x16161f);
+  const box = (w, h, d, m, x, y, z) => { const me = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m); me.position.set(x, y, z); me.castShadow = me.receiveShadow = true; group.add(me); return me; };
+  box(0.64, 0.52, 0.36, Sh, 0, 1.29, 0);                 // torse
+  box(0.3, 0.14, 0.18, Sh, 0, 1.52, 0);                  // épaules/col
+  box(0.52, 0.24, 0.32, Pa, 0, 0.99, 0);                 // bassin
+  box(0.17, 0.12, 0.17, Sk, 0, 1.63, 0);                 // cou
+  box(0.3, 0.34, 0.3, Sk, 0, 1.84, 0);                   // tête
+  box(0.33, 0.16, 0.33, Ha, 0, 1.99, 0);                 // cheveux (dessus)
+  box(0.33, 0.26, 0.12, Ha, 0, 1.86, -0.12);             // cheveux (arrière)
+  for (const ex of [-0.07, 0.07]) box(0.05, 0.06, 0.05, Ey, ex, 1.85, 0.155); // yeux (face +z)
+  const limb = (px, py) => { const g = new THREE.Group(); g.position.set(px, py, 0); group.add(g); return g; };
+  const legs = [-0.16, 0.16].map(x => {
+    const g = limb(x, 0.92);
+    const th = new THREE.Mesh(new THREE.BoxGeometry(0.23, 0.9, 0.25), Pa); th.position.y = -0.45; th.castShadow = true; g.add(th);
+    const sh = new THREE.Mesh(new THREE.BoxGeometry(0.21, 0.13, 0.33), Bo); sh.position.set(0, -0.92, 0.05); sh.castShadow = true; g.add(sh);
+    return g;
+  });
+  const arms = [-0.41, 0.41].map(x => {
+    const g = limb(x, 1.5);
+    const up = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.5, 0.19), Sh); up.position.y = -0.25; up.castShadow = true; g.add(up);
+    const fo = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.44, 0.16), Sk); fo.position.y = -0.67; fo.castShadow = true; g.add(fo);
+    return g;
+  });
+  return { legs, arms };
+}
 
 function part(group, w, h, d, color, x, y, z, extra = {}) {
   const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshStandardMaterial({ color, flatShading: true, ...extra }));
@@ -58,15 +94,16 @@ class Entity {
 }
 
 class Character extends Entity {
-  // kind : 'mannequin' ou 'soldier' ; tint : couleur de la tenue (null = couleurs d'origine)
-  constructor(scene, shirt, kind = 'mannequin', tint = shirt) {
+  // kind : 'soldier' (uniforme de garde) ou autre (civil) ; shirt : couleur du haut
+  constructor(scene, shirt, kind = 'civ', tint = shirt) {
     super(scene);
-    this.cycle = 0; this.legs = [];
-    this.rig = createRig(kind, tint);
-    if (this.rig) { this.group.add(this.rig.object); return; }
-    part(this.group, 0.9, 1, 0.5, shirt, 0, 1.3, 0);
-    part(this.group, 0.6, 0.6, 0.6, 0xc98f6b, 0, 2.15, 0);
-    this.legs = [-0.23, 0.23].map(x => part(this.group, 0.32, 0.8, 0.4, 0x2a2350, x, 0.4, 0));
+    this.cycle = 0;
+    const rnd = prng(charSeed++ * 2654435761 >>> 0 || 1), pick = a => a[(rnd() * a.length) | 0];
+    const opts = kind === 'soldier'
+      ? { skin: pick(SKINS), hair: pick(HAIRS), shirt: 0x2c3550, pants: 0x20242e, shoes: 0x14141a }
+      : { skin: pick(SKINS), hair: pick(HAIRS), shirt, pants: pick(PANTS), shoes: pick(SHOES) };
+    const built = buildHuman(this.group, opts);
+    this.legs = built.legs; this.arms = built.arms;
   }
   walk(dx, dz, speed, dt, colliders) {
     const length = Math.hypot(dx, dz);
@@ -74,13 +111,11 @@ class Character extends Entity {
       const scale = speed * dt / Math.max(1, length);
       this.position.x += dx * scale; this.position.z += dz * scale;
       this.group.rotation.y = Math.atan2(dx, dz);
-      this.cycle += dt * speed * 1.6;
+      this.cycle += dt * speed * 1.7;
     }
-    this.legs.forEach((leg, i) => { leg.rotation.x = length > 0.05 ? Math.sin(this.cycle + i * Math.PI) * 0.6 : 0; });
-    if (this.rig) {
-      play(this.rig, length < 0.05 ? 'idle' : speed > 8 ? 'run' : 'walk');
-      this.rig.mixer.update(dt);
-    }
+    const swing = length > 0.05 ? Math.sin(this.cycle) * Math.min(1, speed / 7) : 0;
+    if (this.legs) { this.legs[0].rotation.x = swing * 0.8; this.legs[1].rotation.x = -swing * 0.8; }
+    if (this.arms) { this.arms[0].rotation.x = -swing * 0.65; this.arms[1].rotation.x = swing * 0.65; }
     collide(this.position, 0.6, colliders);
     this.position.y = groundY(this.position.x, this.position.z); // suit le relief
   }
@@ -91,13 +126,10 @@ const COATS = [0xff6fb5, 0x5ad1d1, 0xf5c65a, 0xb08cff, 0xf2f2f2, 0x7fb7ff, 0xff9
 // Piéton qui fait des allers-retours sur le trottoir et s'enfuit quand une voiture klaxonne
 export class Pedestrian extends Character {
   constructor(scene, a, b, index) {
-    super(scene, COATS[index % COATS.length], 'mannequinLite', COATS[index % COATS.length]);
+    super(scene, COATS[index % COATS.length], 'civ', COATS[index % COATS.length]);
     this.path = [a, b]; this.target = 1; this.panic = 0; this.knocked = 0; this.from = new THREE.Vector3(); this.shove = new THREE.Vector3();
     this.position.set(a[0], 0, a[1]);
-    if (this.rig) {
-      for (const action of Object.values(this.rig.actions)) action.timeScale = 0.75;
-      this.rig.object.traverse(o => { o.castShadow = false; });
-    }
+    this.group.traverse(o => { if (o.isMesh) o.castShadow = false; }); // piétons sans ombre portée (perf)
   }
   // Réutilise le piéton sur un autre bout de trottoir
   place(a, b) {
@@ -118,7 +150,6 @@ export class Pedestrian extends Character {
       this.knocked -= dt;
       this.position.addScaledVector(this.shove, 7 * dt); this.shove.multiplyScalar(Math.max(0, 1 - 4 * dt));
       this.group.rotation.x += (-1.35 - this.group.rotation.x) * Math.min(1, dt * 12); // bascule au sol
-      if (this.rig) { play(this.rig, 'idle'); this.rig.mixer.update(dt); }
       collide(this.position, 0.6, colliders);
       if (this.knocked <= 0) { this.group.rotation.x = 0; this.panic = 2.6; } // se relève et détale
       return;
@@ -191,8 +222,9 @@ const RANGE = 10, HALF = 0.6; // portée et demi-angle du cône de vision
 
 export class Guard extends Character {
   constructor(scene, from, to) {
-    super(scene, 0x2f3b55, 'soldier', null); // tenue d'origine
-    if (!this.rig) part(this.group, 0.7, 0.2, 0.7, 0x11182b, 0, 2.55, 0);
+    super(scene, 0x2f3b55, 'soldier'); // uniforme de sécurité
+    part(this.group, 0.34, 0.14, 0.34, 0x11182b, 0, 2.0, 0); // casquette
+    part(this.group, 0.66, 0.2, 0.34, 0x14182a, 0, 1.29, 0); // gilet pare-balles
     this.path = [from, to]; this.target = 1; this.pause = 0; this.seeing = false;
     this.position.set(from[0], 0, from[1]);
     this.cone = new THREE.Mesh(new THREE.CircleGeometry(RANGE, 20, -Math.PI / 2 - HALF, HALF * 2),
@@ -294,39 +326,56 @@ export class Car extends Entity {
       for (const x of [-0.55, 0.55]) solid(this.group, new THREE.BoxGeometry(0.06, 0.3, 0.2), paint, x, st.top + 0.2, -h + 0.25);
     }
 
-    solid(this.group, new THREE.BoxGeometry(st.width + 0.3, 0.3, h * 1.95), BLACK, 0, 0.45, 0); // dessous
-    const tire = new THREE.CylinderGeometry(st.wheel, st.wheel, 0.34, 20).rotateZ(Math.PI / 2);
-    const rim = new THREE.CylinderGeometry(st.wheel * 0.6, st.wheel * 0.6, 0.36, 12).rotateZ(Math.PI / 2);
-    for (const x of [-(st.width / 2 + 0.2), st.width / 2 + 0.2]) for (const z of [-1.35 * k, 1.4 * k]) {
-      solid(this.group, tire, TIRE, x, st.wheel, z); solid(this.group, rim, RIM, x, st.wheel, z);
+    solid(this.group, new THREE.BoxGeometry(st.width + 0.3, 0.3, h * 1.95), BLACK, 0, 0.4, 0); // dessous
+    solid(this.group, new THREE.BoxGeometry(st.width + 0.14, 0.22, h * 1.5), BLACK, 0, 0.46, 0); // bas de caisse
+    const wheelX = st.width / 2 + 0.16, wz = [-1.35 * k, 1.4 * k];
+    const tire = new THREE.CylinderGeometry(st.wheel, st.wheel, 0.32, 22).rotateZ(Math.PI / 2);
+    const rim = new THREE.CylinderGeometry(st.wheel * 0.62, st.wheel * 0.62, 0.34, 7).rotateZ(Math.PI / 2); // jante à branches
+    const hub = new THREE.CylinderGeometry(st.wheel * 0.22, st.wheel * 0.22, 0.36, 10).rotateZ(Math.PI / 2);
+    const arch = new THREE.TorusGeometry(st.wheel + 0.14, 0.11, 5, 12, Math.PI).rotateY(Math.PI / 2); // aile sombre
+    for (const x of [-wheelX, wheelX]) for (const z of wz) {
+      solid(this.group, tire, TIRE, x, st.wheel, z);
+      solid(this.group, rim, RIM, x, st.wheel, z);
+      solid(this.group, hub, RIM, x, st.wheel, z);
+      solid(this.group, arch, BLACK, x - Math.sign(x) * 0.04, st.wheel, z); // passage de roue
     }
-    const lamp = (z, c, intensity) => {
+    // Calandre + prise d'air avant
+    solid(this.group, new THREE.BoxGeometry(st.width * 0.72, 0.26, 0.08), BLACK, 0, 0.72, h + 0.04);
+    solid(this.group, new THREE.BoxGeometry(st.width * 0.5, 0.12, 0.06), RIM, 0, 0.95, h + 0.05);
+    const lamp = (z, c, intensity, w2 = 0.46, h2 = 0.17) => {
       const material = new THREE.MeshStandardMaterial({ color: c, emissive: c, emissiveIntensity: intensity });
-      for (const x of [-0.62, 0.62]) solid(this.group, new THREE.BoxGeometry(0.42, 0.16, 0.12), material, x, st.top - 0.26, z);
+      for (const x of [-0.6, 0.6]) solid(this.group, new THREE.BoxGeometry(w2, h2, 0.1), material, x, st.top - 0.24, z);
     };
-    lamp(h + 0.23, 0xfff3c4, 2); lamp(-h - 0.23, 0xff2438, 1.4);
-    // Finitions : pare-chocs, jonc chromé, rétroviseurs
-    for (const z of [h + 0.02, -h - 0.02]) solid(this.group, new THREE.BoxGeometry(st.width + 0.06, 0.3, 0.3), BLACK, 0, 0.55, z);
+    lamp(h + 0.21, 0xfff3c4, 2); lamp(-h - 0.21, 0xff2438, 1.4, 0.5, 0.14);
+    // Pare-chocs, jonc chromé bas de vitres, rétroviseurs, poignées de porte
+    for (const z of [h + 0.02, -h - 0.02]) solid(this.group, new THREE.BoxGeometry(st.width + 0.08, 0.26, 0.26), BLACK, 0, 0.52, z);
     for (const sx of [-1, 1]) {
-      solid(this.group, new THREE.BoxGeometry(0.05, 0.12, h * 1.7), RIM, sx * (st.width / 2 + 0.16), st.top - 0.5, 0); // jonc chromé
-      solid(this.group, new THREE.BoxGeometry(0.28, 0.16, 0.12), BLACK, sx * (st.width / 2 + 0.28), Math.max(1, st.top - 0.2), (st.cab[6]) * 0.5); // rétroviseur
+      solid(this.group, new THREE.BoxGeometry(0.04, 0.07, h * 1.3), RIM, sx * (st.width / 2 + 0.07), st.top - 0.02, 0.1); // jonc chromé sous les vitres
+      solid(this.group, new THREE.BoxGeometry(0.26, 0.14, 0.1), BLACK, sx * (st.width / 2 + 0.22), Math.max(1, st.top - 0.18), (st.cab[6]) * 0.5); // rétroviseur
+      solid(this.group, new THREE.BoxGeometry(0.03, 0.05, 0.22), RIM, sx * (st.width / 2 + 0.05), st.top - 0.42, 0.2); // poignée
     }
     mergeParts(this.group);
-    this.group.rotation.order = 'YXZ'; // lacet (y) puis tangage (x) : la voiture s'incline dans la pente
-    this.speed = 0; this.pitch = 0;
+    this.group.rotation.order = 'YXZ'; // lacet (y), tangage (x), roulis (z) : la voiture épouse la route
+    this.speed = 0; this.pitch = 0; this.roll = 0;
+    this.axle = st.half * 0.64; this.track = st.width / 2 + 0.2; // empattement et voie (positions des roues)
   }
   move(dt) {
     this.position.x += Math.sin(this.group.rotation.y) * this.speed * dt;
     this.position.z += Math.cos(this.group.rotation.y) * this.speed * dt;
     this.settle();
   }
-  // Pose la voiture sur le relief et l'incline selon la pente dans le sens de la marche
+  // Pose la voiture sur la route : les quatre roues touchent le sol (hauteur + tangage + roulis)
   settle() {
-    const x = this.position.x, z = this.position.z;
-    this.position.y = groundY(x, z);
-    const s = slopeAt(x, z), rise = s.gx * Math.sin(this.group.rotation.y) + s.gz * Math.cos(this.group.rotation.y);
-    this.pitch += (Math.atan(rise) - this.pitch) * 0.25;
-    this.group.rotation.x = this.pitch;
+    const x = this.position.x, z = this.position.z, yaw = this.group.rotation.y;
+    const fx = Math.sin(yaw), fz = Math.cos(yaw), rx = Math.cos(yaw), rz = -Math.sin(yaw);
+    const L = this.axle, W = this.track;
+    const yF = groundY(x + fx * L, z + fz * L), yR = groundY(x - fx * L, z - fz * L); // avant / arrière
+    const yL = groundY(x - rx * W, z - rz * W), yRi = groundY(x + rx * W, z + rz * W); // gauche / droite
+    this.position.y = (yF + yR) * 0.5 + 0.02;
+    const tPitch = clamp(Math.atan2(yR - yF, L * 2), -0.55, 0.55); // avant plus haut → nez vers le haut
+    const tRoll = clamp(Math.atan2(yRi - yL, W * 2), -0.4, 0.4);
+    this.pitch += (tPitch - this.pitch) * 0.3; this.roll += (tRoll - this.roll) * 0.3;
+    this.group.rotation.x = this.pitch; this.group.rotation.z = this.roll;
   }
   // Conduite par le joueur (n'importe quelle voiture volée). Renvoie la force du choc contre le décor (0 = aucun)
   // Vitesse de pointe ~45 u = 180 km/h au compteur (×4)
