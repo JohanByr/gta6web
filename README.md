@@ -39,8 +39,15 @@ Ville ouverte d'environ 1 km, **re-générée à chaque partie** (relief 3D, emp
 
 Cinq planques et deux extractions de secours (hélicoptère et bateau, 25 % de commission) ; une planque est grillée si la police te suit. On peut voler n'importe quelle voiture. Vitesse de pointe ~180 km/h. Trois météos, circulation et piétons qui se renouvellent autour du joueur. Sauvegarde en localStorage, audio entièrement généré (Web Audio API).
 
+## Rendu
+
+Étalonnage cinéma (contraste chaud/froid, aberration chromatique, grain, vignettage), halo sur les néons et les fenêtres, façades en relief (corniches d'étage, angles, toits détaillés), interface « jeu » anguleuse, et retours d'impact (ralenti bref sur les chocs, flash rouge de dégâts, vibration manette, fumée de pneus).
+
 ## Performances
 
-La ville est découpée en zones fusionnées par matériau et masquées selon la distance. Le menu propose la qualité Automatique (la résolution s'adapte aux images par seconde), Haute ou Basse (sans halo ni ombres, pour un PC modeste).
+La ville est découpée en zones fusionnées par matériau et masquées selon la distance. Trois qualités :
+- **Automatique** (par défaut) : relief + halo + ombres, la résolution s'adapte aux images par seconde.
+- **Haute** : ajoute l'occlusion ambiante (ombres de contact) — demande une bonne carte graphique.
+- **Basse** : sans halo, ombres, occlusion ni détail de toits — pour un PC modeste.
 
 Les modèles 3D animés et leurs crédits sont décrits dans `CREDITS.md`. Si un modèle ne charge pas, le jeu retombe sur des personnages simples en blocs.
